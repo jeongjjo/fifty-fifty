@@ -1,0 +1,10 @@
+Use case: stylized-concept
+Asset type: top-down game sprite for a food-cutting mobile game (top surface of a whole loaf of white sandwich bread / pullman-style shokupan loaf)
+Primary request: one whole uncut loaf of Japanese milk bread (shokupan) seen from directly above
+Subject: the domed golden-brown top crust of the loaf. Its outline is a rounded rectangle (squircle / superellipse) with aspect ratio exactly 5:3 (width:height), long axis horizontal, corners rounded with soft radius about 20% of the short side. A single lighter shallow score line runs along the long axis through the center. Even golden-brown baked color with slight darker edges where the crust curves down.
+Style/medium: high-quality casual mobile game illustration, clean stylized 2D, soft painterly shading, subtle realistic bread texture, crisp silhouette, no black outline
+Lighting/mood: soft top light from upper-left, gentle ambient occlusion only inside the object, warm and appetizing
+Color palette: golden-brown crust around #c97c32 with lighter honey highlights; crumb is warm cream #fff0d0 with soft beige pores; all three bread assets share this exact palette and lighting
+Composition/framing: strict orthographic top-down view, camera directly above, no perspective, no visible side walls, no visible cut face; canvas landscape 3:2 (1536x1024). IMPORTANT proportion: the loaf is a short, chunky block, NOT a long stick: width is only 1.67 times its height (5:3). On the 1536x1024 canvas the loaf spans about 1300 px wide and 780 px tall, centered, with roughly 118 px empty margin left and right and 122 px top and bottom
+Constraints: single isolated object, transparent background with real alpha channel, crisp clean edge, the silhouette must be a symmetric rounded rectangle (no bulges, no torn edges, no crumbs around)
+Avoid: cast shadow, drop shadow, halo, cutting board, plate, paper, slices, crumbs, text, logo, watermark, checkerboard pattern

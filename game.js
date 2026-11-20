@@ -8,10 +8,36 @@ const cv = document.getElementById('game');
 const ctx = cv.getContext('2d');
 const safeProbe = document.getElementById('safe');
 const FONT = "-apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif";
+// 시안의 둥글고 통통한 숫자·배지용 (index.html에서 Google Fonts 'Jua' 로드, 실패하면 FONT로)
+const FONT_FUN = "'Jua', " + FONT;
+// 캔버스만 쓰면 웹폰트 다운로드가 늦게 시작됨 → 미리 요청(비동기, 실패해도 무시). 받기 전 프레임은 시스템 글꼴
+// index.html의 글꼴 시트는 비동기(media=print→all)라 @font-face 등록이 늦을 수 있어 받아질 때까지 1초 간격 재시도(최대 15회).
+// Jua는 한글이라 unicode-range 조각 수십 개로 나뉨 → 텍스트 없이 load/check하면 공백 조각만 봄. 게임에 쓰는 글자로 요청.
+const FUN_GLYPHS = '0123456789.,:%+° PERFECTGOD!빗나감아쉽다최고점수콤보각도탭해서다음식빵반띵위에보고정확히으로';
+// 주의: fonts.check()는 그 이름의 @font-face가 아직 등록 안 됐어도 true(대체 글꼴로 그릴 수 있음)를 준다 → 등록 여부를 먼저 본다.
+(function preloadFunFont(n) {
+  try {
+    if (!document.fonts || n > 15) return;
+    let registered = false;
+    document.fonts.forEach(f => { if (f.family.replace(/["']/g, '') === 'Jua') registered = true; });
+    if (registered && document.fonts.check("20px 'Jua'", FUN_GLYPHS)) return;
+    const again = () => setTimeout(() => preloadFunFont(n + 1), 1000);
+    if (!registered) { again(); return; }
+    document.fonts.load("20px 'Jua'", FUN_GLYPHS).catch(() => {}).then(again);
+  } catch (e) { /* fonts API 없음 → 시스템 글꼴 */ }
+})(0);
 
 let W = 0, H = 0, DPR = 1, S = 1, safeTop = 0, safeBot = 0, GZ = 0, foodCY = 0;
 let board = { x0: 0, x1: 0, y0: 0, y1: 0 };
 
+// 호스팅이 화면 오른쪽 아래에 배지를 덮어씌우는 곳(Netlify 무료 공개 사이트 "Powered by Netlify")에선 아래 UI를 그만큼 올림.
+// 배지는 Netlify가 별도 프레임으로 넣어 우리 CSS로는 못 옮김. 프로젝트 설정에서 배지를 끌 수 있으면 ?nobadge=1로 해제.
+const HOST_BOTTOM = (() => {
+  try {
+    if (new URLSearchParams(location.search).has('nobadge')) return 0;
+    return /\.netlify\.app$/i.test(location.hostname) ? 52 : 0;
+  } catch (e) { return 0; }
+})();
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
   W = window.innerWidth; H = window.innerHeight;
@@ -20,10 +46,10 @@ function resize() {
   S = Math.min(W / 400, H / 760);
   const cs = getComputedStyle(safeProbe);
   safeTop = parseFloat(cs.paddingTop) || 0;
-  safeBot = parseFloat(cs.paddingBottom) || 0;
-  board = { x0: 12 * S, x1: W - 12 * S, y0: safeTop + 112 * S, y1: H - safeBot - 74 * S }; // 아래는 각도 슬라이더
+  safeBot = (parseFloat(cs.paddingBottom) || 0) + HOST_BOTTOM;
+  board = { x0: 12 * S, x1: W - 12 * S, y0: safeTop + 146 * S, y1: H - safeBot - 74 * S }; // 위: 점수·콤보·비율 바, 아래: 각도 슬라이더
   const bh = board.y1 - board.y0;
-  foodCY = board.y0 + bh * 0.42;
+  foodCY = board.y0 + bh * 0.52; // 도마 위쪽은 결과 배지 자리 → 음식은 중앙보다 살짝 아래
   GZ = 1800 * S;
 }
 
@@ -34,6 +60,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const easeInQuad = t => t * t;
 const easeOutCubic = t => 1 - (1 - t) ** 3;
+const easeInOutQuad = t => t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
 const easeOutBack = t => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2;
 function easeOutBounce(t) {
   const n = 7.5625, d = 2.75;
@@ -48,6 +75,33 @@ function angDist(a, b) {
   if (d < -Math.PI) d += TAU;
   return d;
 }
+
+// ===== 이미지 에셋 =====
+// 비동기 로드. 실패하거나 아직 안 왔으면 ready()가 false → 각 그리기 함수가 기존 도형/단색으로 대체.
+const TEX = {};
+function loadTex(key, src) {
+  const img = new Image();
+  img.onerror = () => { img.failed = true; console.warn('[반띵] 이미지 로드 실패, 기본 도형 사용:', src); };
+  img.src = src;
+  TEX[key] = img;
+}
+const texReady = key => { const i = TEX[key]; return !!i && !i.failed && i.complete && i.naturalWidth > 0 && i.naturalHeight > 0; };
+const patCache = {};
+// 반복 텍스처 패턴. 패턴 좌표는 그리는 순간의 변환 기준이라, 몸체 로컬 좌표에서 쓰면 조각과 함께 움직인다.
+// unit = 텍스처 한 장이 차지할 길이(px)
+function texPattern(c, key, unit) {
+  if (!texReady(key)) return null;
+  let p = patCache[key];
+  if (!p) { try { p = patCache[key] = c.createPattern(TEX[key], 'repeat'); } catch (e) { return null; } }
+  if (!p) return null;
+  const s = unit / TEX[key].naturalWidth;
+  if (p.setTransform) p.setTransform(new DOMMatrix([s, 0, 0, s, 0, 0]));
+  return p;
+}
+loadTex('breadSlice', 'assets/bread/game/slice.png');
+loadTex('board', 'assets/board/game/wood.jpg');
+loadTex('table', 'assets/bg/game/table.jpg');
+loadTex('knife', 'assets/knife/game/knife.png');
 
 // ===== 기하 =====
 function polyArea(p) {
@@ -121,6 +175,24 @@ const FX = {
   soft: { drops: 0, mist: 0, chips: 3, crumbs: 30, splats: 0 },
   mushy: { drops: 14, mist: 0, chips: 7, crumbs: 0, splats: 1 },
 };
+// 식빵 슬라이스 외곽선 (assets/bread/bread_slice_top.png 알파에서 추출, IoU 0.9975, 좌우대칭 0.989)
+// 긴 쪽(세로) 2.6 기준. 이미지는 (-SLICE_W/2, -1.3) ~ (SLICE_W/2, 1.3)에 그리면 정확히 겹침
+// ===== 이미지 음식 (윗면 + 단면) ===== (오렌지 단면은 v2: 클립아트풍 v1이 실사풍 토마토·수박과 안 맞아 교체)
+// outline = 윗면 PNG 알파에서 뽑은 판정 폴리곤(지름 2 기준, IoU 0.997+). rect = 같은 좌표계에서 이미지 전체를 놓을 자리 [x, y, w, h].
+// 윗면은 `assets/foods/game/<name>_top.png`, 단면은 `<name>_section.jpg`(원이 정사각을 꽉 채움 → 단면 타원 단위좌표 -1~1에 그대로).
+// 이미지가 아직 없거나 실패하면 음식 정의의 기존 도형·패턴(fb)으로 그린다.
+const IMG_FOOD = {
+  orange: { rect: [-1.0773, -1.0973, 2.179, 2.179], outline: [[0,-0.999],[0.07,-0.999],[0.199,-0.98],[0.337,-0.938],[0.428,-0.897],[0.521,-0.841],[0.66,-0.726],[0.732,-0.648],[0.801,-0.561],[0.869,-0.452],[0.905,-0.38],[0.96,-0.222],[0.976,-0.129],[0.986,0],[0.982,0.086],[0.964,0.201],[0.94,0.287],[0.906,0.375],[0.869,0.452],[0.818,0.537],[0.755,0.622],[0.68,0.704],[0.547,0.819],[0.456,0.877],[0.364,0.923],[0.199,0.977],[0.096,0.994],[0,0.999],[-0.165,0.987],[-0.275,0.96],[-0.341,0.937],[-0.412,0.905],[-0.502,0.853],[-0.582,0.794],[-0.653,0.732],[-0.698,0.686],[-0.79,0.574],[-0.85,0.481],[-0.894,0.398],[-0.958,0.23],[-0.98,0.116],[-0.988,0.013],[-0.975,-0.154],[-0.952,-0.255],[-0.917,-0.352],[-0.881,-0.43],[-0.815,-0.54],[-0.753,-0.621],[-0.681,-0.7],[-0.541,-0.818],[-0.374,-0.915],[-0.253,-0.962],[-0.169,-0.983],[-0.061,-0.997]] },
+  tomato: { rect: [-1.0365, -1.0564, 2.0796, 2.0796], outline: [[0,-0.996],[0.069,-0.994],[0.173,-0.98],[0.249,-0.962],[0.318,-0.937],[0.423,-0.886],[0.521,-0.826],[0.61,-0.76],[0.692,-0.686],[0.751,-0.619],[0.823,-0.524],[0.874,-0.441],[0.916,-0.356],[0.945,-0.28],[0.979,-0.159],[0.994,-0.069],[0.999,0.009],[0.995,0.091],[0.98,0.191],[0.951,0.295],[0.914,0.388],[0.833,0.53],[0.767,0.615],[0.692,0.698],[0.609,0.772],[0.546,0.818],[0.477,0.861],[0.381,0.91],[0.269,0.953],[0.193,0.972],[0.087,0.989],[0,0.994],[-0.096,0.992],[-0.195,0.981],[-0.285,0.961],[-0.392,0.924],[-0.479,0.883],[-0.564,0.829],[-0.66,0.752],[-0.715,0.697],[-0.78,0.62],[-0.836,0.538],[-0.883,0.455],[-0.931,0.348],[-0.959,0.27],[-0.985,0.165],[-0.999,0.061],[-1.001,-0.031],[-0.994,-0.113],[-0.977,-0.203],[-0.953,-0.282],[-0.911,-0.382],[-0.864,-0.469],[-0.82,-0.538],[-0.767,-0.605],[-0.697,-0.679],[-0.603,-0.765],[-0.539,-0.815],[-0.461,-0.867],[-0.363,-0.92],[-0.298,-0.946],[-0.202,-0.973],[-0.1,-0.99]] },
+  watermelon: { rect: [-1.0749, -1.1067, 2.1583, 2.1583], outline: [[0,-1.001],[0.109,-0.995],[0.182,-0.983],[0.283,-0.956],[0.376,-0.92],[0.454,-0.881],[0.544,-0.822],[0.617,-0.762],[0.688,-0.694],[0.765,-0.603],[0.823,-0.519],[0.871,-0.434],[0.912,-0.341],[0.937,-0.264],[0.965,-0.14],[0.975,-0.047],[0.976,0.034],[0.97,0.132],[0.956,0.216],[0.93,0.311],[0.894,0.403],[0.849,0.49],[0.801,0.566],[0.741,0.644],[0.662,0.728],[0.59,0.79],[0.506,0.85],[0.427,0.895],[0.352,0.929],[0.279,0.956],[0.186,0.98],[0.096,0.994],[0,0.999],[-0.109,0.993],[-0.173,0.983],[-0.34,0.935],[-0.408,0.906],[-0.506,0.851],[-0.583,0.796],[-0.652,0.737],[-0.726,0.66],[-0.783,0.59],[-0.848,0.49],[-0.895,0.398],[-0.933,0.303],[-0.955,0.22],[-0.973,0.107],[-0.977,0.034],[-0.975,-0.047],[-0.962,-0.157],[-0.937,-0.264],[-0.906,-0.353],[-0.822,-0.519],[-0.762,-0.606],[-0.693,-0.687],[-0.616,-0.761],[-0.539,-0.823],[-0.46,-0.875],[-0.379,-0.916],[-0.266,-0.959],[-0.178,-0.983],[-0.087,-0.997]] },
+  lemon: { rect: [-1.1136, -1.1189, 2.2254, 2.2254], outline: [[0,-0.698],[0.116,-0.692],[0.286,-0.651],[0.39,-0.612],[0.518,-0.541],[0.593,-0.48],[0.669,-0.398],[0.761,-0.284],[0.8,-0.222],[0.875,-0.135],[0.981,-0.056],[0.999,-0.009],[0.978,0.047],[0.882,0.128],[0.836,0.181],[0.731,0.36],[0.628,0.469],[0.529,0.543],[0.451,0.588],[0.31,0.644],[0.139,0.683],[0,0.694],[-0.115,0.69],[-0.242,0.674],[-0.297,0.66],[-0.438,0.608],[-0.58,0.527],[-0.645,0.473],[-0.714,0.404],[-0.766,0.329],[-0.85,0.185],[-0.887,0.133],[-0.984,0.047],[-1.001,-0.004],[-0.991,-0.048],[-0.977,-0.073],[-0.869,-0.153],[-0.821,-0.216],[-0.784,-0.282],[-0.688,-0.401],[-0.551,-0.523],[-0.469,-0.574],[-0.393,-0.611],[-0.242,-0.665],[-0.14,-0.689]] },
+};
+for (const n of Object.keys(IMG_FOOD)) { loadTex(n + 'Top', `assets/foods/game/${n}_top.png`); loadTex(n + 'Sec', `assets/foods/game/${n}_section.jpg`); }
+const imgOutline = n => IMG_FOOD[n].outline.map(([x, y]) => ({ x, y }));
+// 윗면 이미지가 준비됐으면 이미지 외곽선 1개, 아니면 기존 도형 parts (판마다 spawnFood가 호출)
+const imgParts = (n, skin, fb, fallback) => () => texReady(n + 'Top') ? [{ pts: imgOutline(n), skin, main: true, pat: 'imgTop', img: n, fb }] : fallback();
+const SLICE_W = 2.166;
+const SLICE_OUTLINE = [[0,-1.299],[0.21,-1.287],[0.417,-1.245],[0.604,-1.172],[0.731,-1.095],[0.821,-1.022],[0.886,-0.958],[0.96,-0.856],[1.02,-0.748],[1.051,-0.676],[1.07,-0.606],[1.082,-0.504],[1.062,-0.392],[1.004,-0.278],[0.993,-0.238],[1.026,-0.14],[1.044,-0.009],[1.046,0.28],[1.061,0.656],[1.063,1.044],[1.051,1.127],[1.023,1.198],[0.992,1.237],[0.954,1.266],[0.878,1.289],[0,1.296],[-0.801,1.294],[-0.903,1.29],[-0.94,1.281],[-1.018,1.235],[-1.055,1.182],[-1.071,1.138],[-1.081,1.072],[-1.085,0.96],[-1.067,0.331],[-1.049,0.005],[-1.033,-0.109],[-0.994,-0.239],[-1.008,-0.284],[-1.044,-0.339],[-1.066,-0.393],[-1.084,-0.483],[-1.078,-0.585],[-1.059,-0.662],[-1.032,-0.729],[-0.936,-0.888],[-0.873,-0.961],[-0.828,-1.005],[-0.657,-1.127],[-0.531,-1.192],[-0.386,-1.243],[-0.192,-1.285]];
 const FOODS = [
   { name: '사과', fx: { kind: 'crisp', seeds: '#5d4037', nSeeds: 3 }, size: 8, juice: '#fff3c4', sound: 'crisp', sec: { tip: true, type: 'round', hz: 0.95, flesh: '#fff6d5', pat: 'appleCore' },
     parts: () => [
@@ -128,13 +200,13 @@ const FOODS = [
       { pts: [{ x: -0.03, y: -0.13 }, { x: 0.03, y: -0.13 }, { x: 0.06, y: 0.1 }, { x: 0, y: 0.1 }], skin: '#5d4037' },
       { pts: ellipse(0.24, -0.2, 0.3, 0.12, -0.5), skin: '#43a047', pat: 'leaf' },
     ] },
-  { name: '오렌지', fx: { kind: 'juicy' }, size: 8, juice: '#ffa726', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.92, flesh: '#ffa040', pat: 'citrus' },
-    parts: () => [
+  { name: '오렌지', fx: { kind: 'juicy' }, size: 8, juice: '#ffa726', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.92, flesh: '#ffa040', pat: 'imgSec', img: 'orange', fb: 'citrus' },
+    parts: imgParts('orange', '#fb8c00', 'dimples', () => [
       { pts: polar(64, 1, 1, t => 1 + 0.02 * Math.sin(7 * t)), skin: '#fb8c00', main: true, pat: 'dimples' },
       { pts: star(5, 0.12, 0.05), skin: '#558b2f' },
-    ] },
-  { name: '수박', fx: { kind: 'juicy', seeds: '#212121', nSeeds: 9 }, size: 30, juice: '#ff6b7a', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.9, flesh: '#ff4d5e', pat: 'melon' },
-    parts: () => [{ pts: polar(72, 1, 1, t => 1 + 0.015 * Math.sin(5 * t)), skin: '#2e7d32', main: true, pat: 'stripes' }] },
+    ]) },
+  { name: '수박', fx: { kind: 'juicy', seeds: '#212121', nSeeds: 9 }, size: 30, juice: '#ff6b7a', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.9, flesh: '#ff4d5e', pat: 'imgSec', img: 'watermelon', fb: 'melon' },
+    parts: imgParts('watermelon', '#2e7d32', 'stripes', () => [{ pts: polar(72, 1, 1, t => 1 + 0.015 * Math.sin(5 * t)), skin: '#2e7d32', main: true, pat: 'stripes' }]) },
   { name: '바나나', fx: { kind: 'mushy' }, size: 19, juice: '#fff8e1', sound: 'soft', sec: { type: 'round', hz: 1.0, flesh: '#fff8e1', pat: 'banana' },
     parts() {
       const pts = [], cy = -1.25, Ro = 2.0, a0 = 0.3 * Math.PI, a1 = 0.7 * Math.PI, n = 40;
@@ -159,8 +231,11 @@ const FOODS = [
     } },
   { name: '치즈', fx: { kind: 'soft' }, size: 11, juice: '#fff59d', sound: 'soft', sec: { type: 'rect', hz: 0.55, flesh: '#ffe57f', pat: 'holes' },
     parts: () => [{ pts: [{ x: -1.15, y: -0.75 }, { x: 1.2, y: 0.55 }, { x: -1.15, y: 0.55 }], skin: '#ffca28', main: true, pat: 'holes' }] },
-  { name: '식빵', fx: { kind: 'soft' }, size: 24, juice: '#fff0d0', sound: 'soft', sec: { type: 'loaf', hz: 1.1, flesh: '#fff0d0', pat: 'crumb' },
-    parts: () => [{ pts: polar(56, 1.3, 0.78, t => Math.pow(Math.abs(Math.cos(t)) ** 4 + Math.abs(Math.sin(t)) ** 4, -0.25)), skin: '#c97c32', main: true, pat: 'loafTop' }] },
+  // 식빵 슬라이스(위에서 본 한 장). 판정 폴리곤 = 이미지 외곽선이라 보이는 모양과 판정이 같다.
+  // 얇은 한 장이라 넘어지거나 기울며 단면이 보이지 않음 → 단면 띠도 생략(band: false)
+  { name: '식빵', fx: { kind: 'soft' }, size: 22, juice: '#fff0d0', sound: 'soft',
+    sec: { type: 'rect', hz: 0.1, flesh: '#fbe5ba', pat: 'crumb', band: false },
+    parts: () => [{ pts: SLICE_OUTLINE.map(([x, y]) => ({ x, y })), skin: '#d98a3d', main: true, pat: 'sliceTop' }] },
   { name: '가지', fx: { kind: 'mushy' }, size: 20, juice: '#f3ecd5', sound: 'soft', sec: { type: 'round', hz: 1.0, flesh: '#f3ecd5', pat: 'eggplant' },
     parts: () => [
       { pts: profile(-1.15, 1.3, 44,
@@ -184,11 +259,11 @@ const FOODS = [
         { pts: [{ x: -0.06, y: -0.85 }, { x: 0.06, y: -0.85 }, { x: 0.1, y: -1.15 }, { x: 0, y: -1.15 }].map(rot), skin: '#558b2f' },
       ];
     } },
-  { name: '레몬', fx: { kind: 'juicy', seeds: '#fff9c4', nSeeds: 3 }, size: 9, juice: '#fff59d', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.85, flesh: '#fff176', pat: 'citrus' },
-    parts: () => [{ pts: polar(96, 1.15, 0.82, t => {
+  { name: '레몬', fx: { kind: 'juicy', seeds: '#fff9c4', nSeeds: 3 }, size: 9, juice: '#fff59d', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.85, flesh: '#fff176', pat: 'imgSec', img: 'lemon', fb: 'citrus' },
+    parts: imgParts('lemon', '#fdd835', 'dimples', () => [{ pts: polar(96, 1.15, 0.82, t => {
       const a = angDist(t, 0), b = angDist(t, Math.PI);
       return 1 + 0.14 * Math.exp(-a * a / 0.012) + 0.14 * Math.exp(-b * b / 0.012);
-    }), skin: '#fdd835', main: true, pat: 'dimples' }] },
+    }), skin: '#fdd835', main: true, pat: 'dimples' }]) },
   { name: '아보카도', fx: { kind: 'mushy' }, size: 11, juice: '#dcedc8', sound: 'soft', sec: { tip: true, type: 'round', hz: 0.9, flesh: '#c5e1a5', pat: 'avocado' },
     parts: () => [
       { pts: profile(-1.1, 1.15, 44, u => (0.42 + 0.4 * Math.pow(u, 1.3)) * Math.pow(Math.sin(Math.PI * u), 0.5)), skin: '#33691e', main: true, pat: 'spots' },
@@ -199,12 +274,12 @@ const FOODS = [
       { pts: profile(-1.45, 1.45, 48, u => 0.34 * Math.pow(Math.sin(Math.PI * u), 0.3) * (0.85 + 0.25 * u), u => 0.15 * Math.sin(Math.PI * u)), skin: '#2e7d32', main: true, pat: 'bumps' },
       { pts: ellipse(-1.47, 0, 0.07, 0.05), skin: '#827717' },
     ] },
-  { name: '토마토', fx: { kind: 'juicy', seeds: '#fff59d', nSeeds: 7 }, size: 7, juice: '#ff5252', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.85, flesh: '#ef5350', pat: 'tomato' },
-    parts: () => [
+  { name: '토마토', fx: { kind: 'juicy', seeds: '#fff59d', nSeeds: 7 }, size: 7, juice: '#ff5252', sound: 'juicy', sec: { tip: true, type: 'round', hz: 0.85, flesh: '#ef5350', pat: 'imgSec', img: 'tomato', fb: 'tomato' },
+    parts: imgParts('tomato', '#e53935', 'gloss', () => [
       { pts: polar(64, 1, 0.95, t => 1 + 0.035 * Math.cos(5 * t)), skin: '#e53935', main: true, pat: 'gloss' },
       { pts: star(5, 0.36, 0.12, 0.3), skin: '#388e3c' },
       { pts: ellipse(0, 0, 0.06, 0.06), skin: '#2e7d32' },
-    ] },
+    ]) },
 ];
 
 // 껍질 무늬 (물체 단위 좌표)
@@ -267,10 +342,21 @@ const TOP = {
       c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill();
     }
   },
-  loafTop(c) {
-    c.strokeStyle = 'rgba(255,225,170,0.7)'; c.lineWidth = 0.1; c.lineCap = 'round';
-    c.beginPath(); c.moveTo(-0.95, 0); c.bezierCurveTo(-0.3, -0.1, 0.3, 0.1, 0.95, 0); c.stroke();
-    TOP.gloss(c);
+  imgTop(c, p) { // 이미지 음식 윗면. 반전 판에서도 이미지는 되돌려 그림(하이라이트 왼쪽 위 유지, 외곽선이 거의 원이라 맞음)
+    const key = p.img + 'Top';
+    if (!texReady(key)) { if (TOP[p.fb]) TOP[p.fb](c, p); return; }
+    c.save(); if (p.flip < 0) c.scale(-1, 1);
+    const [x, y, w, h] = IMG_FOOD[p.img].rect; c.drawImage(TEX[key], x, y, w, h); c.restore();
+  },
+  sliceTop(c, p) {
+    // 패턴 좌표계는 폴리곤과 함께 좌우 반전(scale(k·flip, k))돼 있음 → 이미지는 반전을 되돌려 그려 하이라이트가 항상 왼쪽 위(조명 방향).
+    // 외곽선이 거의 좌우대칭(IoU 0.989)이라 반전된 폴리곤에도 맞음. 로드 전/실패 시엔 단색 + 속살 테두리만
+    if (texReady('breadSlice')) {
+      c.save(); if (p && p.flip < 0) c.scale(-1, 1);
+      c.drawImage(TEX.breadSlice, -SLICE_W / 2, -1.3, SLICE_W, 2.6); c.restore(); return;
+    }
+    c.save(); c.scale(0.9, 0.93); c.fillStyle = '#fbe5ba'; c.beginPath();
+    SLICE_OUTLINE.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fill(); c.restore();
   },
   spots(c) {
     c.fillStyle = 'rgba(0,0,0,0.25)';
@@ -290,6 +376,11 @@ const TOP = {
 
 // 단면 무늬 (단면 단위 좌표: x=바깥 방향, y=현 방향, 범위 [-1,1])
 const SEC = {
+  imgSec(c, side, sec) { // 이미지 단면: 단위 원(-1~1)에 그대로. 없으면 기존 패턴
+    const key = sec.img + 'Sec';
+    if (texReady(key)) c.drawImage(TEX[key], -1, -1, 2, 2);
+    else if (SEC[sec.fb]) SEC[sec.fb](c, side, sec);
+  },
   appleCore(c) {
     c.fillStyle = '#f3e2a0'; c.beginPath(); c.ellipse(0, 0, 0.42, 0.38, 0, 0, TAU); c.fill();
     c.fillStyle = '#5d4037';
@@ -402,7 +493,17 @@ function makeSection(def, y0, y1, k) {
     for (let i = 0; i <= n; i++) { const u = -1 + 2 * i / n; pts.push({ o: D * (0.72 + 0.28 * Math.sqrt(1 - u * u)), y: yc + u * L / 2 }); }
     pts.push({ o: 0, y: y1 });
   }
-  return { pts, yc, L, D, tip: !!def.tip, flesh: def.flesh, pat: def.pat, rim: Math.max(2 * S, (def.type === 'round' ? L : k) * 0.06) };
+  return { pts, yc, L, D, tip: !!def.tip, lean: !!def.lean, band: def.band !== false, flesh: def.flesh, pat: def.pat, img: def.img, fb: def.fb, tex: def.tex, rimTex: def.rimTex, rimColor: def.rimColor, k,
+    rim: Math.max(2 * S, (def.type === 'round' ? L : k) * 0.06) };
+}
+
+// 기울기(lean): 넘어가지 않는 각진 물체(식빵)가 칼날에 밀려 바깥으로 기울었다 돌아오는 각도(rad).
+// 0→PEAK(공중에서 벌어지며) → 감쇠 진동하며 REST로 안착. REST가 남아 있어 멈춘 뒤에도 단면 두께가 보인다.
+const LEAN_PEAK = 0.62, LEAN_REST = 0.2, LEAN_RISE = 0.16;
+function leanAngle(t) {
+  if (t < LEAN_RISE) return LEAN_PEAK * Math.sin(t / LEAN_RISE * Math.PI / 2);
+  const u = t - LEAN_RISE;
+  return Math.max(0.02, LEAN_REST + (LEAN_PEAK - LEAN_REST) * Math.exp(-u / 0.17) * Math.cos(u * 15));
 }
 
 // 넘어짐(tip)을 반영한 현재 도형 (몸체 로컬).
@@ -411,7 +512,26 @@ function makeSection(def, y0, y1, k) {
 const TIP_MAX = Math.PI * 0.36;
 function geom(b) {
   const skins = b.parts.map(p => p.pts);
-  if (b.cutX == null || !b.sec || !b.sec.tip) return { skins, face: null, sn: 0 };
+  if (b.cutX == null || !b.sec) return { skins, face: null, sn: 0 };
+  if (b.sec.lean) {
+    // 바깥으로 기운 조각: 자른 면(높이 D)이 잘린 선에서 조각 안쪽으로 D·sinθ 폭만큼 드러난다.
+    // 칼이 실제로 빵을 지난 구간(b.secs)마다 단면을 따로 만든다 — 봉우리만 스친 얕은 절단에서
+    // 골(빈 공간)까지 속살이 이어져 그려지지 않게. 폭은 그 구간 조각 폭의 85%로 제한(얇은 가장자리 조각).
+    const ang = Math.sin(b.lean || 0), faces = [];
+    let lean = 0;
+    for (const sec of b.secs || [b.sec]) {
+      if (sec.uw == null) {
+        const ya = sec.yc - sec.L / 2 - 1e-6, yb = sec.yc + sec.L / 2 + 1e-6;
+        let w = 0;
+        for (const p of b.parts) if (p.main) for (const q of p.pts) if (q.y >= ya && q.y <= yb) w = Math.max(w, b.side * (q.x - b.cutX));
+        sec.uw = w;
+      }
+      const sn = Math.min(ang, sec.uw * 0.85 / sec.D);
+      if (sn > 0.01) { faces.push({ pts: sec.pts.map(q => ({ x: b.cutX + b.side * sn * q.o, y: q.y })), sec, sn, x0: b.cutX, x1: b.cutX + b.side * sn * sec.D }); lean = Math.max(lean, sn); }
+    }
+    return { skins, face: null, faces, sn: 0, lean };
+  }
+  if (!b.sec.tip) return { skins, face: null, sn: 0 };
   const sn = Math.sin(b.tip * TIP_MAX), s = b.side, D = b.sec.D;
   const face = sn > 0.01 ? b.sec.pts.map(q => ({ x: b.cutX + s * sn * (q.o - D / 2), y: q.y })) : null;
   return { skins, face, sn };
@@ -419,6 +539,7 @@ function geom(b) {
 
 function stepBody(b, dt) {
   if (b.sec && b.sec.tip && b.tipT < 1) { b.tipT = Math.min(1, b.tipT + dt / 0.45); b.tip = easeOutBounce(b.tipT); }
+  if (b.sec && b.sec.lean) { b.tipT += dt; b.lean = leanAngle(b.tipT); }
   b.vz -= GZ * dt; b.z += b.vz * dt;
   if (b.z <= 0) {
     b.z = 0;
@@ -438,6 +559,7 @@ function stepBody(b, dt) {
   };
   for (const pts of g.skins) pts.forEach(acc);
   if (g.face) g.face.forEach(acc);
+  if (g.faces) for (const f of g.faces) f.pts.forEach(acc);
   if (!(x0 < board.x0 && x1 > board.x1)) {
     if (x0 < board.x0) { b.x += board.x0 - x0; if (b.vx < 0) b.vx = -b.vx * 0.15; }
     else if (x1 > board.x1) { b.x -= x1 - board.x1; if (b.vx > 0) b.vx = -b.vx * 0.15; }
@@ -448,13 +570,26 @@ function stepBody(b, dt) {
   }
 }
 
+// 칼 좌표계 다각형이 x=0 직선과 겹치는 y 구간들 (짝홀 규칙). 오목한 도형이면 여러 개.
+function cutSpans(pts) {
+  const ys = [];
+  for (let i = 0, n = pts.length; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    if ((a.x > 0) !== (b.x > 0)) ys.push(a.y + (b.y - a.y) * (0 - a.x) / (b.x - a.x));
+  }
+  ys.sort((p, q) => p - q);
+  const out = [];
+  for (let i = 0; i + 1 < ys.length; i += 2) out.push([ys[i], ys[i + 1]]);
+  return out;
+}
+
 // 칼 직선 F로 강체를 두 개로 자른다. 한쪽이 비면 null.
 // 칼 좌표계(u=법선, v=날 방향)로 돌려 u=0 수직선으로 클리핑하고, 조각은 각도 φ인 몸체로 만든다
 // → 조각 로컬에선 항상 x=cutX 세로선이라 단면/넘어짐 로직이 각도와 무관하게 동작.
 // 반환 y0,y1(현)은 칼 좌표계 v. L = 법선 반대쪽(u<0).
 function cutBody(b, F) {
   const toK = w => { const x = w.x - F.px, y = w.y - F.py; return { x: x * F.c + y * F.s, y: -x * F.s + y * F.c }; };
-  const L = [], R = [], chordY = [];
+  const L = [], R = [], chordY = [], spans = [];
   let aL = 0, aR = 0;
   for (const p of b.parts) {
     const kp = p.pts.map(q => toK(toWorld(b, q))), po = toK(toWorld(b, p.po)), rot = (p.rot || 0) + b.a - F.phi;
@@ -462,6 +597,7 @@ function cutBody(b, F) {
     if (l) { L.push({ ...p, pts: l, po, rot, cut }); if (p.main) aL += Math.abs(polyArea(l)); }
     if (r) { R.push({ ...p, pts: r, po, rot, cut }); if (p.main) aR += Math.abs(polyArea(r)); }
     if (cut && p.main) for (const q of l) if (Math.abs(q.x) < 1e-6) chordY.push(q.y);
+    if (cut && p.main) spans.push(...cutSpans(kp));
   }
   if (!L.length || !R.length) return null;
   const bl = makeBody(L), br = makeBody(R);
@@ -469,7 +605,11 @@ function cutBody(b, F) {
   if (chordY.length) { y0 = Math.min(...chordY); y1 = Math.max(...chordY); }
   [[bl, -1], [br, 1]].forEach(([h, side]) => {
     h.cutX = -h.x; h.side = side;
-    if (y1 - y0 > 3 * S) h.sec = makeSection(b.def.sec, y0 - h.y, y1 - h.y, b.k);
+    if (b.def.sec.lean) {
+      // 오목한 외곽(식빵 봉우리 사이 골)은 칼선과 여러 구간에서 만난다 → 구간마다 단면
+      h.secs = spans.filter(([a, c]) => c - a > 3 * S).map(([a, c]) => makeSection(b.def.sec, a - h.y, c - h.y, b.k));
+      h.sec = h.secs.length ? h.secs.reduce((m, q) => q.L > m.L ? q : m) : null;
+    } else if (y1 - y0 > 3 * S) h.sec = makeSection(b.def.sec, y0 - h.y, y1 - h.y, b.k);
     const w = kToWorld(F, h.x, h.y);
     h.x = w.x; h.y = w.y; h.a = F.phi;
   });
@@ -478,13 +618,50 @@ function cutBody(b, F) {
 
 // ===== 게임 상태 =====
 const GRADES = [
-  { max: 0.3, name: 'PERFECT!', pts: 100, color: '#ffd54f', perfect: true },
-  { max: 1, name: 'GREAT!', pts: 50, color: '#69f0ae' },
-  { max: 2.5, name: 'GOOD', pts: 20, color: '#4fc3f7' },
-  { max: 5, name: '아쉽다', pts: 5, color: '#eeeeee' },
+  { max: 0.3, name: 'PERFECT!', color: '#ffd54f', perfect: true, pal: ['#fff7c2', '#ffc61a', '#ff8f00'], line: '#6b2f00', burst: '255,214,90' },
+  { max: 1, name: 'GREAT!', color: '#69f0ae', pal: ['#e3ffc4', '#6be35f', '#1f9d3f'], line: '#0b4419', burst: '200,255,150' },
+  { max: 2.5, name: 'GOOD', color: '#4fc3f7', pal: ['#d4f6ff', '#4cc3ff', '#1a6fe0'], line: '#0b2a66', burst: '255,224,120' },
+  { max: 5, name: '아쉽다', color: '#eeeeee', pal: ['#ffffff', '#dde1e6', '#9aa4ae'], line: '#353a42', burst: null },
 ];
 
-const game = { state: 'title', score: 0, combo: 0, time: 0, timer: 0, muted: false, stats: loadStats() };
+// 점수 = 오차(%p)에 비례한 연속값. 등급은 이름/연출용이고 점수는 등급 칸 안에서도 갈린다.
+// 0→1000, 0.1→960, 0.3→884, 1→640, 2.5→250, 5→0 (5%p 넘으면 빗나감 0점)
+const SCORE_MAX = 1000, SCORE_CUTOFF = 5, COMBO_MAX = 3;
+function cutScore(diff) { const r = Math.max(0, 1 - diff / SCORE_CUTOFF); return Math.round(SCORE_MAX * r * r); }
+const comboMult = c => Math.min(COMBO_MAX, 1 + 0.25 * Math.max(0, c - 1)); // GREAT 이상 연속 n번째 = 1+0.25(n-1), 최대 ×3
+// 바로 위 등급 경계까지 남은 오차가 작으면 { grade, gap } → "PERFECT까지 0.08%p" 연출
+function nearMiss(diff) {
+  const i = GRADES.findIndex(gr => diff <= gr.max);
+  if (i === 0) return null;
+  const better = GRADES[(i < 0 ? GRADES.length : i) - 1], gap = diff - better.max;
+  return gap <= Math.max(0.15, better.max * 0.2) ? { grade: better, gap: Math.max(0.01, gap) } : null;
+}
+const STATS_V = 3; // 저장 데이터 버전 (loadStats 마이그레이션)
+// 도전 모드: 목숨 3개. 오차 > LIFE_LOSS_DIFF 또는 시간 초과면 −1, PERFECT면 +1(최대 LIVES_MAX). 0이면 게임 오버.
+const LIVES_MAX = 3, LIFE_LOSS_DIFF = 2.5;
+// 판 수(from)부터 적용되는 단계. time=판당 제한시간(초), start=시작 각도(아래), snap=0° 자동 맞춤, lock=각도 고정, move=물체가 좌우로 미끄러지며 살짝 돎, targets=목표 비율 후보(작은 쪽 %)
+const STAGES = [
+  { from: 1, time: 10, start: 'zero', snap: true, lock: false, move: false, targets: [50], desc: '' },
+  { from: 11, time: 7, start: 'tilt', snap: false, lock: false, move: false, targets: [50], desc: '칼이 기울어진 채 시작 · 제한시간 7초' },
+  { from: 21, time: 7, start: 'lock', snap: false, lock: true, move: false, targets: [50], desc: '각도 고정 · 위치만 조절' },
+  { from: 31, time: 7, start: 'tilt', snap: false, lock: false, move: true, targets: [50], desc: '물체가 움직인다' },
+  { from: 41, time: 5, start: 'tilt', snap: false, lock: false, move: true, targets: [40, 30], desc: '목표 비율이 바뀐다 · 제한시간 5초' },
+];
+// start = 판 시작 시 칼 각도: zero=0°로 리셋 / tilt=±TILT_MIN~TILT_MAX 무작위(직접 돌려 맞춰야 함) / lock=±LOCK_MIN~LOCK_MAX 무작위 + 돌리기 금지
+const TILT_MIN = 10 * Math.PI / 180, TILT_MAX = 30 * Math.PI / 180;
+// lock: 판마다 칼 각도를 LOCK_MIN~LOCK_MAX(좌우 무작위)로 정하고 돌리지 못하게 함 (슬라이더·두 손가락·Q/E 전부)
+const LOCK_MIN = 15 * Math.PI / 180, LOCK_MAX = 60 * Math.PI / 180;
+const PRACTICE = { from: 1, time: 0, start: 'keep', snap: true, lock: false, move: false, targets: [50], desc: '' }; // 연습 모드: 제한 없음
+function stageFor(round) { let i = 0; while (i + 1 < STAGES.length && round >= STAGES[i + 1].from) i++; return i; }
+const curStage = () => game.mode === 'challenge' ? STAGES[game.stage] : PRACTICE;
+// 목표 T(작은 쪽 %)에 대한 오차: 어느 쪽이 작은 조각이든 상관없이 가까운 쪽 기준. goal = 그 조각이 노려야 했던 %
+function targetDiff(leftPct, T) {
+  const goal = Math.abs(leftPct - T) <= Math.abs(leftPct - (100 - T)) ? T : 100 - T;
+  return { diff: Math.abs(leftPct - goal), goal };
+}
+const MISS = { name: '빗나감', color: '#ff8a80', pal: ['#ffd6d1', '#ff6d60', '#d3281d'], line: '#4f0c07', burst: null };
+const game = { state: 'title', mode: 'practice', score: 0, shownScore: 0, combo: 0, time: 0, timer: 0, muted: false, stats: loadStats(), bestAtStart: 0, bestBroken: false,
+  lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, run: null, over: null, sel: 0, kbd: false };
 game.muted = !!game.stats.muted;
 let food = null, lastDef = null, result = null, slash = null;
 let halves = [], drops = [], stains = [], bits = [], sparks = [], texts = [];
@@ -498,15 +675,75 @@ function knifeFrame(d = knife.d, phi = knife.phi) {
 // 칼 좌표계(u=법선, v=날 방향) → 월드
 const kToWorld = (F, u, v) => ({ x: F.px + u * F.c - v * F.s, y: F.py + u * F.s + v * F.c });
 let shakeT = 0, shakeMag = 0, hitstop = 0, slowmo = 0, flash = null;
+// ===== 퍼펙트 캠 (스나이퍼 엘리트 X-ray 킬캠처럼) =====
+// full: 오차 ≤ CAM_FULL → 탭 순간(chop)에 미리 판정해 칼이 내려가기 전부터 연출
+//   in(줌인, 시간 정지) → cut(0.18배속으로 칼이 들어감, 단면 빛남) → hit(닿음, 도장) → out(줌아웃, 정상 속도)
+// short: 그 외 PERFECT → 착지 순간 짧은 줌 펄스(시간은 기존 slowmo)
+const CAM_FULL = 0.05, CAM_ZOOM = 2.4, CAM_SHORT_ZOOM = 1.35;
+const CAM_T = { in: 0.4, hit: 0.55, out: 0.45, short: 0.5 }, CAM_CUT_SCALE = 0.18, CAM_HIT_SCALE = 0.1;
+let cam = null;
+function startFullCam(F, prev, leftPct) {
+  const p = kToWorld(F, 0, (prev.y0 + prev.y1) / 2);
+  cam = { kind: 'full', phase: 'in', t: 0, k: 0, k0: 0, scale: 0, p, F, y0: prev.y0, y1: prev.y1, hit: false,
+    split: `${leftPct.toFixed(2)} : ${(100 - leftPct).toFixed(2)}` };
+  sfxCamIn(); vibrate(15);
+}
+// 실시간 rdt만큼 캠을 진행하고 이번 프레임 시뮬 배율을 돌려줌 (full 캠 중엔 hitstop/slowmo 대신 이 값)
+function stepCam(rdt) {
+  const c = cam;
+  if (!c) return 1;
+  c.t += rdt;
+  if (c.kind === 'short') { c.k = Math.sin(Math.PI * Math.min(1, c.t / CAM_T.short)); if (c.t >= CAM_T.short) cam = null; return 1; }
+  if (c.phase === 'in') { c.k = easeOutCubic(Math.min(1, c.t / CAM_T.in)); c.scale = 0; if (c.t >= CAM_T.in) { c.phase = 'cut'; c.t = 0; } }
+  else if (c.phase === 'cut') { c.k = 1; c.scale = CAM_CUT_SCALE; if (c.hit) { c.phase = 'hit'; c.t = 0; } }
+  else if (c.phase === 'hit') { c.k = 1; c.scale = CAM_HIT_SCALE; if (c.t >= CAM_T.hit) { c.phase = 'out'; c.t = 0; c.k0 = 1; } }
+  else if (c.phase === 'out') {
+    const u = Math.min(1, c.t / CAM_T.out);
+    c.k = c.k0 * (1 - easeInOutQuad(u)); c.scale = lerp(CAM_HIT_SCALE, 1, u);
+    if (u >= 1 && c.hit) { cam = null; return 1; }
+    if (u >= 1) c.scale = 1; // 건너뛰기로 칼이 아직 안 닿았으면 정상 속도로 마저 내려감
+  }
+  return c.scale;
+}
+// 탭/키로 건너뛰기: 지금 줌에서 바로 줌아웃
+function skipCam() { if (cam && cam.kind === 'full' && cam.phase !== 'out') { cam.phase = 'out'; cam.t = 0; cam.k0 = cam.k; return true; } return false; }
+// 이번 프레임 시뮬레이션 시간 배율: 퍼펙트 캠 > 타격 정지 > PERFECT 슬로모션
+function timeScale(rdt) {
+  if (cam && cam.kind === 'full') return stepCam(rdt);
+  stepCam(rdt);
+  if (hitstop > 0) { hitstop -= rdt; return 0; }
+  if (slowmo > 0) { slowmo -= rdt; return 0.3; }
+  return 1;
+}
 
 function loadStats() {
-  try { return Object.assign({ cuts: 0, perfects: 0, bestCombo: 0, muted: false }, JSON.parse(localStorage.getItem('banddeng_v2') || '{}')); }
-  catch (e) { return { cuts: 0, perfects: 0, bestCombo: 0, muted: false }; }
+  // foodBest: 음식 이름 → 최소 오차(%p). bestDiff: 전체 최소 오차
+  const base = () => ({ v: STATS_V, cuts: 0, perfects: 0, bestCombo: 0, bestScore: 0, bestRound: 0, bestDiff: null, muted: false, foodBest: {} });
+  try {
+    const s = JSON.parse(localStorage.getItem('banddeng_v2') || '{}');
+    if (!s || typeof s !== 'object') return base();
+    if (s.v !== STATS_V) { s.bestScore = 0; s.v = STATS_V; } // v3: 판당 최대 100→1000점으로 바뀌어 예전 최고 점수는 비교 불가 → 초기화
+    return Object.assign(base(), s, { foodBest: Object.assign({}, s.foodBest) });
+  } catch (e) { return base(); }
 }
 function saveStats() { try { localStorage.setItem('banddeng_v2', JSON.stringify(game.stats)); } catch (e) { /* 저장 불가 환경 무시 */ } }
 
+// 테스트용: ?food=식빵 (쉼표로 여러 개: ?food=식빵,사과, 이미지 음식만: ?food=img) → 그 음식만 나옴. 이름이 하나도 안 맞으면 전체.
+const FOOD_POOL = (() => {
+  let q = null;
+  try { q = new URLSearchParams(location.search).get('food'); } catch (e) { /* location 없는 환경 */ }
+  if (!q) return FOODS;
+  const names = q.split(',').map(t => t.trim()).filter(Boolean);
+  // ?food=img : 이미지 에셋이 적용된 음식만 (식빵 슬라이스 + IMG_FOOD). 이름과 섞어 써도 됨 (?food=img,사과)
+  const hasImg = f => !!(f.sec && f.sec.img) || f.name === '식빵';
+  const pool = FOODS.filter(f => names.includes(f.name) || (names.includes('img') && hasImg(f)));
+  if (!pool.length) console.warn('[반띵] ?food 이름이 없음, 전체 사용:', q, '/ 가능:', FOODS.map(f => f.name).join(','));
+  return pool.length ? pool : FOODS;
+})();
+
 function spawnFood(def) {
-  if (!def) { do def = FOODS[(Math.random() * FOODS.length) | 0]; while (def === lastDef); }
+  // 후보가 1개면 "직전과 다른 것" 조건이 무한 루프가 되므로 그대로 사용
+  if (!def) { if (FOOD_POOL.length === 1) def = FOOD_POOL[0]; else do def = FOOD_POOL[(Math.random() * FOOD_POOL.length) | 0]; while (def === lastDef); }
   lastDef = def;
   // 매 판 랜덤 각도 + 좌우 반전 → 비대칭 물체의 정답 위치가 매번 달라짐
   const rot = rand(-0.6, 0.6), flip = Math.random() < 0.5 ? -1 : 1, rc = Math.cos(rot), rs = Math.sin(rot);
@@ -541,9 +778,11 @@ function aimKnife(f) {
   knife.d = clamp(knife.d, -knife.dMax, knife.dMax);
 }
 
-function startGame() {
-  Object.assign(game, { score: 0, combo: 0 });
-  knife.phi = 0;
+function startGame(mode = 'challenge') {
+  Object.assign(game, { mode, score: 0, shownScore: 0, combo: 0, bestAtStart: game.stats.bestScore || 0, bestBroken: false,
+    lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, over: null,
+    run: { perfects: 0, bestDiff: null, bestFood: null } });
+  knife.phi = 0; knife.phase = 'idle'; knife.h = 1; knife.ghosts = []; cam = null; // 내려가던 칼이 새 판에서 착지(impact)하지 않게
   drops = []; sparks = []; texts = [];
   if (food) halves.push(food);
   food = null;
@@ -551,27 +790,79 @@ function startGame() {
 }
 
 function nextRound() {
+  cam = null;
   for (const h of halves) h.fade = true;
   food = spawnFood();
   aimKnife(food);
   result = null; texts = [];
+  game.round++;
+  const prevStage = game.stage;
+  if (game.mode === 'challenge') game.stage = stageFor(game.round);
+  const st = curStage();
+  game.target = st.targets[(Math.random() * st.targets.length) | 0];
+  game.timer = st.time; game.timedOut = false;
+  const sgn = () => (Math.random() < 0.5 ? -1 : 1);
+  if (st.start === 'zero') knife.phi = 0;
+  else if (st.start === 'tilt') knife.phi = rand(TILT_MIN, TILT_MAX) * sgn();
+  else if (st.start === 'lock') knife.phi = rand(LOCK_MIN, LOCK_MAX) * sgn();
+  // 'keep'(연습): 직전 각도 그대로
+  setupMove(food);
+  if (game.mode === 'challenge' && game.stage > prevStage) {
+    texts.push({ text: `${game.stage + 1}단계!`, sub: st.desc, x: W / 2, y: board.y0 + 76 * S, size: 40 * S, color: '#ffd54f', t: 0, dur: 2.2 });
+    sfxNotes([523, 659, 784, 1047]);
+  }
   game.state = 'drop';
+}
+// 결과 화면에서 탭: 목숨이 남았으면 다음 판, 다 잃었으면 게임 오버
+function advance() { if (game.mode === 'challenge' && game.lives <= 0) gameOver(); else nextRound(); }
+// 3단계부터: 좌우로 미끄러지는 폭 = 도마 안에 머무는 만큼, 칼 범위도 그만큼 넓힘. nextRound와 resize(음식 재생성) 둘 다 호출
+function setupMove(f) {
+  if (!curStage().move) return;
+  let x0 = Infinity, x1 = -Infinity;
+  for (const p of f.parts) for (const q of p.pts) { const w = toWorld(f, q); x0 = Math.min(x0, w.x); x1 = Math.max(x1, w.x); }
+  const amp = Math.max(0, Math.min(36 * S, board.x1 - 8 * S - x1, x0 - board.x0 - 8 * S));
+  f.move = { x0: f.x, a0: f.a, amp: amp * (Math.random() < 0.5 ? -1 : 1), t: 0 }; // t=0에서 시작 → 착지 위치에서 튀지 않음
+  knife.dMax += amp;
+}
+function toTitle() {
+  for (const h of halves) h.fade = true;
+  food = spawnFood(); food.enterT = 1; aimKnife(food);
+  result = null; texts = []; game.over = null; game.mode = 'practice';
+  game.state = 'title'; game.sel = 0;
+}
+function gameOver() {
+  const st = game.stats, r = game.run;
+  st.bestRound = Math.max(st.bestRound || 0, game.round);
+  saveStats();
+  game.over = { t: 0, score: game.score, round: game.round, perfects: r.perfects, bestDiff: r.bestDiff, bestFood: r.bestFood,
+    newBest: game.score > game.bestAtStart && game.score > 0 };
+  game.state = 'over'; game.sel = 0;
+  sfxNotes(game.over.newBest ? [784, 988, 1319, 1568, 2093] : [392, 330, 262]);
 }
 
 function chop() {
   if (game.state !== 'aim') return;
   game.state = 'chop';
+  drag = sliderDrag = twist = null; // 키로 자르는 동안 슬라이더/비틀기가 각도를 계속 바꾸지 않게
   knife.phase = 'windup'; knife.t = 0; knife.cut = knifeFrame();
+  // 칼 위치는 지금 확정 → 결과를 미리 계산해 완벽하면 칼이 내려가기 전부터 퍼펙트 캠 (cutBody는 원본을 안 바꿈)
+  const prev = cutBody(food, knife.cut);
+  if (prev && prev.aL > 0 && prev.aR > 0) {
+    const lp = prev.aL / (prev.aL + prev.aR) * 100;
+    if (targetDiff(lp, game.target).diff <= CAM_FULL) startFullCam(knife.cut, prev, lp);
+  }
 }
 
 function moveKnife(dd) {
   knife.d = clamp(knife.d + dd, -knife.dMax, knife.dMax);
 }
 function rotateKnife(phi) {
+  if (curStage().lock) return; // 각도 고정 단계
   knife.phi = clamp(phi, -PHI_MAX, PHI_MAX);
 }
-function snapAngle() { // 0° 근처면 딱 맞춰줌
-  if (Math.abs(knife.phi) < 1.5 * Math.PI / 180) knife.phi = 0;
+function snapAngle() { // 0° 근처면 딱 맞춰줌 (도전 2단계부터는 없음)
+  if (curStage().lock) return;
+  if (curStage().snap && Math.abs(knife.phi) < 1.5 * Math.PI / 180) knife.phi = 0;
 }
 
 // 칼이 도마에 닿는 순간: 자르기 + 판정 + 연출
@@ -583,10 +874,10 @@ function impact() {
   if (cut) {
     const tot = cut.aL + cut.aR;
     leftPct = tot > 0 ? cut.aL / tot * 100 : (uC > 0 ? 0 : 100);
-    const pow = Math.abs(leftPct - 50) <= 0.3 ? 1.4 : 1;
+    const pow = targetDiff(leftPct, game.target).diff <= 0.3 ? 1.4 : 1;
     for (const [h, s] of [[cut.L, -1], [cut.R, 1]]) {
       // 이동 거리 ≈ 0.6×속도(공중 0.29s + 지면 마찰). 넘어지는 조각은 단면 타원 절반 폭만큼 벌어지게
-      const want = h.sec && h.sec.tip ? h.sec.L * 0.5 + 24 * S : 70 * S;
+      const want = h.sec && h.sec.tip ? h.sec.L * 0.5 + 24 * S : h.sec && h.sec.lean ? h.sec.D * 0.35 + 50 * S : 70 * S;
       const lu = s * (want / 0.6) * rand(0.95, 1.1) * pow, lv = rand(-30, 30) * S; // 칼 좌표계 속도 → 월드
       h.vx = lu * F.c - lv * F.s; h.vy = lu * F.s + lv * F.c; h.vz = rand(230, 300) * S * pow; h.va = rand(-0.25, 0.25);
       h.labelT = 0;
@@ -606,7 +897,7 @@ function impact() {
   slash = { F, t: 0.18 };
   stains.push({ x: F.px, y: F.py, rx: 1.2 * S, ry: knife.half * 0.7, rot: F.phi, c: '#6d3f1a', life: 1.2 });
 
-  const diff = Math.abs(leftPct - 50);
+  const { diff, goal } = targetDiff(leftPct, game.target);
   const g = GRADES.find(gr => diff <= gr.max);
   shakeT = 0.3; shakeMag = (g && g.perfect ? 12 : 7) * S; hitstop = 0.06;
   sfxChop(def.sound);
@@ -614,14 +905,48 @@ function impact() {
 
   const st = game.stats;
   st.cuts++;
-  const popY = Math.max(board.y0 + 48 * S, f.top - 20 * S);
+  const popY = board.y0 + 46 * S; // 배지는 도마 위쪽 고정 (조각 라벨과 덜 겹치게)
   const hold = Infinity; // 결과는 탭할 때까지 유지
   const split = `${leftPct.toFixed(2)} : ${(100 - leftPct).toFixed(2)}`;
+  const near = nearMiss(diff), banners = [];
+  let errTxt = !near ? `오차 ${diff.toFixed(2)}%p`
+    : g ? `${near.grade.name.replace('!', '')}까지 ${near.gap.toFixed(2)}%p!` : `${near.gap.toFixed(2)}%p 차이로 빗나감`;
+  const timedOut = game.timedOut; game.timedOut = false;
+  if (timedOut) errTxt = `시간 초과! · 오차 ${diff.toFixed(2)}%p`;
+  // 목숨 (도전 모드만)
+  let lifeD = 0;
+  if (game.mode === 'challenge') {
+    if (timedOut || diff > LIFE_LOSS_DIFF) lifeD = -1;
+    else if (g && g.perfect && game.lives < LIVES_MAX) lifeD = 1;
+    game.lives += lifeD;
+    if (lifeD) game.lifeFx = { t: 0, d: lifeD, i: lifeD < 0 ? game.lives : game.lives - 1 };
+    if (lifeD < 0) { vibrate([60, 40, 60]); shakeMag *= 1.4; }
+    const r = game.run;
+    if (g && g.perfect) r.perfects++;
+    if (cut && cut.aL > 0 && cut.aR > 0 && (r.bestDiff == null || diff < r.bestDiff)) { r.bestDiff = diff; r.bestFood = def.name; }
+  }
+  // 음식별 최고 정확도: 실제로 두 조각이 난 판만. 처음 자른 음식은 기록만 남기고 배너는 안 띄움
+  if (g && cut && cut.aL > 0 && cut.aR > 0) {
+    const prev = st.foodBest[def.name];
+    if (prev == null || diff < prev - 1e-9) {
+      st.foodBest[def.name] = diff; // 반올림해 저장하면 더 나쁜 오차가 '신기록'으로 잡힐 수 있음 → 원값 그대로 비교·저장
+      if (prev != null) banners.push({ icon: '🏆', text: `${def.name} 최고 기록 ${diff.toFixed(2)}%p`, sub: `이전 ${prev.toFixed(2)}%p` });
+    }
+    if (st.bestDiff == null || diff < st.bestDiff) st.bestDiff = diff;
+  }
   if (g) {
     game.combo = diff <= 1 ? game.combo + 1 : 0;
-    const pts = Math.round(g.pts * (1 + 0.25 * Math.max(0, game.combo - 1)));
+    const base = cutScore(diff), mult = comboMult(game.combo), pts = Math.round(base * mult);
     game.score += pts;
-    texts.push({ text: g.name, sub: split, sub2: `+${pts}`, x: W / 2, y: popY, size: 48 * S, color: g.color, t: 0, dur: hold });
+    // 최고 점수는 도전 모드만 (연습은 끝이 없어 비교 의미 없음)
+    if (game.mode === 'challenge' && game.score > (st.bestScore || 0)) st.bestScore = game.score;
+    // 이번 게임에서 처음으로 이전 최고 점수를 넘은 순간 1번만 (처음 하는 사람은 제외)
+    if (game.mode === 'challenge' && !game.bestBroken && game.bestAtStart > 0 && game.score > game.bestAtStart) {
+      game.bestBroken = true;
+      banners.push({ icon: '👑', text: '최고 점수 갱신!', sub: `${game.score.toLocaleString('en-US')}점` });
+    }
+    const multTxt = mult > 1 ? ` ×${+mult.toFixed(2)}` : '';
+    texts.push({ text: g.name, sub: errTxt, subColor: near ? '#ffe082' : '#fff', sub2: `+${base.toLocaleString('en-US')}${multTxt}`, x: W / 2, y: popY, size: 48 * S, color: g.color, grade: g, t: 0, dur: hold });
     if (g.perfect) {
       st.perfects++;
       slowmo = 0.55;
@@ -636,11 +961,18 @@ function impact() {
     else if (diff <= 2.5) sfxNotes([660]);
   } else {
     game.combo = 0;
-    texts.push({ text: '빗나감', sub: split, x: W / 2, y: popY, size: 44 * S, color: '#ff8a80', t: 0, dur: hold });
+    texts.push({ text: MISS.name, sub: errTxt, subColor: near ? '#ffe082' : '#fff', x: W / 2, y: popY, size: 44 * S, color: MISS.color, grade: MISS, t: 0, dur: hold });
   }
   st.bestCombo = Math.max(st.bestCombo, game.combo);
+  if (cam && cam.kind === 'full') {
+    cam.hit = true; hitstop = 0; slowmo = 0; // 시간은 캠이 조절
+    st.flawless = (st.flawless || 0) + 1;
+    sfxCamHit(); vibrate([40, 30, 140]);
+  } else if (g && g.perfect) {
+    cam = { kind: 'short', t: 0, k: 0, p: kToWorld(F, 0, cut ? (cut.y0 + cut.y1) / 2 : 0) };
+  }
   saveStats();
-  result = { leftPct, t: 0 };
+  result = { leftPct, goal, t: 0, grade: g || MISS, banners, lifeD };
   game.state = 'result';
 }
 
@@ -720,7 +1052,7 @@ function updateChop(dt) {
   }
 }
 
-function update(dt, rdt) {
+function update(dt, rdt, wdt = rdt) { // dt=시뮬(슬로모 반영), rdt=실시간(0.05 상한), wdt=실제 경과(상한 없음, 제한시간용)
   game.time += dt;
 
   if (dt > 0) {
@@ -758,7 +1090,13 @@ function update(dt, rdt) {
   texts = texts.filter(t => t.t < t.dur);
   for (const g of knife.ghosts) g.a -= dt * 6;
   knife.ghosts = knife.ghosts.filter(g => g.a > 0);
-  if (result) result.t += dt;
+  if (result) {
+    result.t += dt;
+    result.banners.forEach((b, i) => { if (!b.played && result.t > BANNER_T0 + i * BANNER_GAP) { b.played = true; sfxNotes([880, 1175, 1568]); vibrate(25); } });
+  }
+  // HUD 점수는 실제 점수를 빠르게 따라가며 올라간다
+  const ds = game.score - game.shownScore;
+  game.shownScore = Math.abs(ds) < 1 ? game.score : game.shownScore + ds * Math.min(1, rdt * 7);
   if (slash && (slash.t -= dt) <= 0) slash = null;
 
   updateChop(dt);
@@ -776,9 +1114,29 @@ function update(dt, rdt) {
       if (food.enterT >= 1 && knife.phase === 'idle') { game.state = 'aim'; knife.d = knife.start; }
       break;
     }
+    case 'aim': {
+      const stg = curStage();
+      if (food.move) { // 좌우로 미끄러지며 살짝 회전 (칼 기준점 knife.fx는 그대로 → 정답 위치가 움직임)
+        const m = food.move; m.t += dt;
+        food.x = m.x0 + m.amp * Math.sin(m.t * 1.3);
+        food.a = m.a0 + 0.12 * Math.sin(m.t * 0.9);
+      }
+      if (stg.time > 0) {
+        const before = game.timer;
+        // 물리용 dt는 프레임당 0.05초 상한이라 20FPS 아래에선 시간이 늦게 감 → 실제 경과(wdt)로 깎음
+        game.timer = Math.max(0, game.timer - wdt);
+        if (game.timer < 3 && Math.ceil(game.timer) < Math.ceil(before)) sfxNotes([1200]); // 마지막 3초 째깍
+        if (game.timer <= 0) { game.timedOut = true; drag = sliderDrag = twist = null; chop(); }
+      }
+      break;
+    }
     case 'result':
       break;
+    case 'over':
+      game.over.t += rdt;
+      break;
   }
+  if (game.lifeFx && (game.lifeFx.t += rdt) > 1.2) game.lifeFx = null;
 }
 
 // ===== 그리기 =====
@@ -793,6 +1151,17 @@ function rr(x, y, w, h, r) {
   ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
   ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
+function pill(x, y, w, h, alpha = 0.55) {
+  rr(x, y, w, h, h / 2); ctx.fillStyle = `rgba(32,16,6,${alpha})`; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,230,200,0.14)'; ctx.lineWidth = 1.2 * S; ctx.stroke();
+}
+function funText(str, x, y, size, color, align = 'center', stroke = 'rgba(40,20,8,0.9)', sw = 0.18) {
+  ctx.font = `${size}px ${FONT_FUN}`;
+  ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.lineWidth = size * sw; ctx.strokeStyle = stroke; ctx.strokeText(str, x, y);
+  ctx.fillStyle = color; ctx.fillText(str, x, y);
+  return ctx.measureText(str).width;
+}
 function text(str, x, y, size, color, align = 'center', weight = 900) {
   ctx.font = `${weight} ${size}px ${FONT}`;
   ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
@@ -802,6 +1171,12 @@ function text(str, x, y, size, color, align = 'center', weight = 900) {
 }
 
 function drawCounter() {
+  if (texReady('table')) { // 테이블 + 소품(냅킨·잼·버터). 화면 비율이 달라도 꽉 차게 cover, 위쪽 기준(소품이 위에 있음)
+    const img = TEX.table, sc = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+    const dw = img.naturalWidth * sc, dh = img.naturalHeight * sc;
+    ctx.drawImage(img, (W - dw) / 2, 0, dw, dh);
+    return;
+  }
   ctx.fillStyle = '#4f6470'; ctx.fillRect(0, 0, W, H);
   ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.lineWidth = 2 * S;
   const t = 64 * S;
@@ -812,18 +1187,31 @@ function drawCounter() {
 }
 
 function drawBoard() {
-  const { x0, y0, x1, y1 } = board, r = 22 * S;
-  ctx.fillStyle = 'rgba(0,0,0,0.3)'; rr(x0 + 4 * S, y0 + 7 * S, x1 - x0, y1 - y0, r); ctx.fill();
+  const { x0, y0, x1, y1 } = board, r = 26 * S, T = 12 * S; // T = 도마 두께(아래로 보이는 옆면)
+  ctx.save(); // 테이블에 드리운 그림자
+  ctx.shadowColor = 'rgba(20,8,0,0.55)'; ctx.shadowBlur = 26 * S; ctx.shadowOffsetY = 14 * S;
+  ctx.fillStyle = '#5a3013'; rr(x0, y0 + T, x1 - x0, y1 - y0, r); ctx.fill();
+  ctx.restore();
+  const side = ctx.createLinearGradient(0, y1 - r, 0, y1 + T); // 옆면: 아래로 갈수록 어둡게
+  side.addColorStop(0, '#b36d33'); side.addColorStop(1, '#6e3a15');
+  ctx.fillStyle = side; rr(x0, y0 + T, x1 - x0, y1 - y0, r); ctx.fill();
   const g = ctx.createLinearGradient(x0, y0, x1, y1);
   g.addColorStop(0, '#e2b07a'); g.addColorStop(1, '#cf9a60');
-  ctx.fillStyle = g; rr(x0, y0, x1 - x0, y1 - y0, r); ctx.fill();
+  const wood = texPattern(ctx, 'board', 300 * S); // 반복 나무결 (assets/board/game/wood.jpg, 좌우 이음새 보정본)
+  ctx.fillStyle = wood || g; rr(x0, y0, x1 - x0, y1 - y0, r); ctx.fill();
   ctx.save(); rr(x0, y0, x1 - x0, y1 - y0, r); ctx.clip();
-  ctx.strokeStyle = 'rgba(120,70,30,0.13)'; ctx.lineWidth = 1.5 * S;
-  for (let i = 0; i < 26; i++) {
-    const y = y0 + (i + 0.5) * (y1 - y0) / 26;
-    ctx.beginPath(); ctx.moveTo(x0, y);
-    for (let x = x0; x <= x1 + 20; x += 20) ctx.lineTo(x, y + Math.sin(x * 0.015 + i * 1.7) * 3 * S);
-    ctx.stroke();
+  if (wood) { // 텍스처는 조명이 평평 → 왼쪽 위 밝고 오른쪽 아래 살짝 어둡게
+    const sh = ctx.createLinearGradient(x0, y0, x1, y1);
+    sh.addColorStop(0, 'rgba(255,240,215,0.10)'); sh.addColorStop(1, 'rgba(90,45,10,0.12)');
+    ctx.fillStyle = sh; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  } else {
+    ctx.strokeStyle = 'rgba(120,70,30,0.13)'; ctx.lineWidth = 1.5 * S;
+    for (let i = 0; i < 26; i++) {
+      const y = y0 + (i + 0.5) * (y1 - y0) / 26;
+      ctx.beginPath(); ctx.moveTo(x0, y);
+      for (let x = x0; x <= x1 + 20; x += 20) ctx.lineTo(x, y + Math.sin(x * 0.015 + i * 1.7) * 3 * S);
+      ctx.stroke();
+    }
   }
   for (const s of stains) { // 즙 얼룩 (도마 안에서만)
     ctx.globalAlpha = Math.min(0.55, s.life); ctx.fillStyle = s.c;
@@ -832,7 +1220,9 @@ function drawBoard() {
   for (const b of bits) { ctx.globalAlpha = Math.min(1, b.life * 2); drawBit(b, b.x, b.y, b.r); }
   ctx.globalAlpha = 1;
   ctx.restore();
-  ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 2 * S; rr(x0 + 3 * S, y0 + 3 * S, x1 - x0 - 6 * S, y1 - y0 - 6 * S, r - 3 * S); ctx.stroke();
+  // 윗면 가장자리: 둥글게 깎인 모서리 하이라이트 + 바깥 테두리
+  ctx.strokeStyle = 'rgba(255,236,205,0.45)'; ctx.lineWidth = 3 * S; rr(x0 + 3 * S, y0 + 3 * S, x1 - x0 - 6 * S, y1 - y0 - 6 * S, r - 3 * S); ctx.stroke();
+  ctx.strokeStyle = 'rgba(110,55,15,0.55)'; ctx.lineWidth = 1.5 * S; rr(x0, y0, x1 - x0, y1 - y0, r); ctx.stroke();
 }
 
 function drawBody(b) {
@@ -844,6 +1234,7 @@ function drawBody(b) {
   ctx.fillStyle = '#2b1a0c';
   for (const pts of g.skins) { path(pts); ctx.fill(); }
   if (g.face) { path(g.face); ctx.fill(); }
+  if (g.faces && g.faces.length) { ctx.save(); path(g.skins[0]); ctx.clip(); for (const f of g.faces) { path(f.pts); ctx.fill(); } ctx.restore(); }
   ctx.restore();
 
   ctx.save();
@@ -856,13 +1247,18 @@ function drawBody(b) {
     ctx.save(); ctx.clip();
     if (p.pat) {
       ctx.save(); ctx.translate(p.po.x, p.po.y); ctx.rotate(p.rot); ctx.scale(p.k * p.flip, p.k);
-      TOP[p.pat](ctx); ctx.restore();
+      TOP[p.pat](ctx, p); ctx.restore();
     }
-    if (p.cut && b.cutX != null && b.sec) { // 자른 직후 보이는 단면 띠
+    if (p.cut && b.cutX != null && b.sec && !b.sec.lean && b.sec.band) { // 자른 직후 보이는 단면 띠 (lean 물체는 아래에서 단면을 따로 그림)
       const bw = b.k ? b.k * 0.1 : 6 * S;
       ctx.fillStyle = b.sec.flesh; ctx.fillRect(b.cutX - bw, -1e4, bw * 2, 2e4);
     }
     ctx.restore();
+    if (g.lean > 0.01) { // 바깥으로 기울면 윗면이 빛(왼쪽 위)에서 살짝 돌아감
+      ctx.save(); path(pts); ctx.clip();
+      ctx.fillStyle = `rgba(40,20,0,${0.14 * g.lean})`; ctx.fillRect(-1e4, -1e4, 2e4, 2e4);
+      ctx.restore();
+    }
     if (g.sn > 0) { // 기울어 돌아가는 껍질 쪽 그늘
       ctx.save(); path(pts); ctx.clip();
       ctx.fillStyle = `rgba(0,0,0,${0.18 * g.sn})`; ctx.fillRect(-1e4, -1e4, 2e4, 2e4);
@@ -870,15 +1266,23 @@ function drawBody(b) {
     }
     path(pts); ctx.lineWidth = 2 * S; ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.stroke();
   });
+  if (g.faces && g.faces.length) {
+    // 많이 기울면 단면 안쪽 끝이 반대편 골(오목한 곳)을 넘을 수 있어 조각 모양으로 한 번 더 clip
+    ctx.save(); b.parts.forEach((p, i) => { if (p.main) { path(g.skins[i]); ctx.clip(); } });
+    for (const f of g.faces) drawLeanFace(f);
+    ctx.restore();
+  }
   if (g.face) {
     const sec = b.sec;
     path(g.face); ctx.fillStyle = sec.flesh; ctx.fill();
     ctx.save(); ctx.clip();
     ctx.translate(b.cutX, 0); ctx.scale(b.side * g.sn, 1); ctx.translate(0, sec.yc); ctx.scale(sec.D / 2, sec.L / 2);
-    if (sec.pat) SEC[sec.pat](ctx, b.side);
+    if (sec.pat) SEC[sec.pat](ctx, b.side, sec);
     // 기울기 음영: 자른 면 쪽(위로 들린 쪽)은 밝고, 바닥 쪽은 어둡게
+    // 이미지 단면은 자체 명암이 있어 약하게 (그대로 두면 색이 바래 보임)
+    const imgSec = sec.pat === 'imgSec' && texReady(sec.img + 'Sec');
     const sh = ctx.createLinearGradient(-1, 0, 1, 0);
-    sh.addColorStop(0, 'rgba(255,255,255,0.18)'); sh.addColorStop(1, 'rgba(60,20,0,0.22)');
+    sh.addColorStop(0, `rgba(255,255,255,${imgSec ? 0.05 : 0.18})`); sh.addColorStop(1, `rgba(60,20,0,${imgSec ? 0.16 : 0.22})`);
     ctx.fillStyle = sh; ctx.fillRect(-1.5, -1.5, 3, 3);
     ctx.restore();
     path(g.face); ctx.lineWidth = sec.rim; ctx.strokeStyle = b.parts.find(p => p.main)?.skin || '#000'; ctx.stroke();
@@ -887,8 +1291,44 @@ function drawBody(b) {
   ctx.restore();
 }
 
+// 기울어 드러난 식빵 단면: 속살 텍스처 + 잘린 선(바닥) 쪽 그늘 + 껍질 테두리.
+// 텍스처는 몸체 로컬 좌표 패턴이라 조각과 함께 움직이고, 로드 실패 시 단색(flesh/rimColor)으로 대체.
+function drawLeanFace(f) {
+  const sec = f.sec, k = sec.k, x0 = f.x0, x1 = f.x1; // 잘린 선(바닥) → 단면 꼭대기(껍질)
+  path(f.pts); ctx.fillStyle = texPattern(ctx, sec.tex, k * 0.6) || sec.flesh; ctx.fill();
+  ctx.save(); path(f.pts); ctx.clip();
+  const gr = ctx.createLinearGradient(x0, 0, x1, 0);
+  gr.addColorStop(0, 'rgba(90,50,10,0.32)'); gr.addColorStop(0.3, 'rgba(90,50,10,0.06)'); gr.addColorStop(1, 'rgba(255,250,235,0.12)');
+  ctx.fillStyle = gr; ctx.fillRect(-1e4, -1e4, 2e4, 2e4);
+  ctx.restore();
+  path(f.pts); ctx.lineWidth = Math.max(2 * S, k * 0.055); ctx.lineJoin = 'round';
+  ctx.strokeStyle = texPattern(ctx, sec.rimTex, k * 0.6) || sec.rimColor; ctx.stroke();
+  path(f.pts); ctx.lineWidth = 1.2 * S; ctx.strokeStyle = 'rgba(60,30,0,0.35)'; ctx.stroke();
+}
+
 // 위에서 본 칼: 날이 절단선을 따라 세로로 놓이고 손잡이는 아래쪽. 높이 h가 클수록 크고 그림자가 멀다.
+// 칼 이미지(assets/knife/game/knife.png, 96×1488): 위에서 본 세운 칼 → 날은 등(spine)만 보이는 가는 띠.
+// 날 구간(tip~bolster)은 칼 길이(knife.half, 음식 크기마다 다름)에 맞춰 세로로만 늘리고, 볼스터+손잡이는 고정 크기.
+const KNIFE_IMG = { tip: 9, bolster: 930, h: 1488, cx: 48, handle: 130 }; // handle: 볼스터~손잡이 끝 길이(S 단위)
+let knifeShadowCv = null;
+function knifeShadow() { // 칼 실루엣만 어둡게 칠한 캐시 (그림자용)
+  if (knifeShadowCv) return knifeShadowCv;
+  const img = TEX.knife, c = document.createElement('canvas');
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#1e0f05'; g.fillRect(0, 0, c.width, c.height);
+  return (knifeShadowCv = c);
+}
+function knifeImage(x, alpha, shadow) {
+  const K = KNIFE_IMG, img = shadow ? knifeShadow() : TEX.knife, iw = img.width || img.naturalWidth;
+  const hs = K.handle * S / (K.h - K.bolster); // 손잡이 쪽 배율 = 가로 배율(날 폭도 이 배율 → 약 4S)
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(img, 0, K.tip, iw, K.bolster - K.tip, x - K.cx * hs, -knife.half, iw * hs, 2 * knife.half);
+  ctx.drawImage(img, 0, K.bolster, iw, K.h - K.bolster, x - K.cx * hs, knife.half, iw * hs, (K.h - K.bolster) * hs);
+  ctx.globalAlpha = 1;
+}
 function knifeShape(x, alpha, fill) {
+  if (texReady('knife')) { try { knifeImage(x, alpha, fill === 'shadow'); return; } catch (e) { TEX.knife.failed = true; } }
   const yT = -knife.half, yB = knife.half, hl = 110 * S, bw = 12 * S;
   if (fill === 'shadow') {
     ctx.fillStyle = `rgba(30,15,5,${alpha})`;
@@ -930,56 +1370,69 @@ function drawKnifeAt(F, h, alpha, wob = 0) {
 function drawKnifeAll() {
   const aiming = game.state === 'aim';
   const bob = aiming || game.state === 'title' ? 0.05 * Math.sin(game.time * 3) : 0;
-  const F = knifeFrame();
+  // 내리는 중엔 확정된 칼선(knife.cut)으로 그림 → 판정·퍼펙트 캠 미리보기와 화면이 항상 같은 선
+  const F = knife.phase !== 'idle' && knife.cut ? knife.cut : knifeFrame();
   for (const g of knife.ghosts) drawKnifeAt(F, g.h, g.a);
   const wob = knife.phase === 'stuck' ? Math.sin(knife.t * 70) * 2 * S * (1 - knife.t / 0.22) : 0;
   drawKnifeAt(F, knife.h + bob, 1, wob);
 
-  if (aiming) { // 절단 미리보기 선 (칼 위에 그려 항상 보이게)
+  if (aiming) { // 조준 표시: 얇은 칼날 자체가 절단선. 칼끝 위 삼각형 + 조작 중엔 칼날에 주황 빛
     const on = !!((drag && drag.moved > 0) || sliderDrag || twist);
     const yT = -knife.half, yB = knife.half;
     ctx.save();
     ctx.translate(F.px, F.py); ctx.rotate(F.phi);
-    ctx.strokeStyle = on ? 'rgba(255,255,255,1)' : 'rgba(255,255,255,0.75)';
-    ctx.lineWidth = (on ? 2.2 : 1.6) * S; ctx.setLineDash([7 * S, 5 * S]);
-    ctx.lineDashOffset = on ? -game.time * 40 * S : 0;
-    ctx.shadowColor = on ? 'rgba(255,80,40,0.95)' : 'rgba(0,0,0,0.6)'; ctx.shadowBlur = (on ? 8 : 3) * S;
-    ctx.beginPath(); ctx.moveTo(0, yT - 18 * S); ctx.lineTo(0, yB + 4 * S); ctx.stroke();
-    ctx.shadowBlur = 0;
+    if (on) {
+      const sc = 1 + 0.16 * (knife.h + 0.05), bladeHalf = texReady('knife') ? 9 * KNIFE_IMG.handle * S / (KNIFE_IMG.h - KNIFE_IMG.bolster) : 6 * S;
+      ctx.strokeStyle = 'rgba(255,140,80,0.5)'; ctx.lineWidth = Math.max(2 * S, bladeHalf * 2 * sc); ctx.lineCap = 'round';
+      ctx.shadowColor = 'rgba(255,80,40,0.95)'; ctx.shadowBlur = 10 * S;
+      ctx.beginPath(); ctx.moveTo(0, yT); ctx.lineTo(0, yB); ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
     ctx.fillStyle = on ? '#ff7043' : '#fff';
+    ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 3 * S;
     ctx.beginPath(); ctx.moveTo(0, yT - 16 * S); ctx.lineTo(-7 * S, yT - 28 * S); ctx.lineTo(7 * S, yT - 28 * S); ctx.closePath(); ctx.fill();
     ctx.restore();
   }
 }
 
-const slider = () => ({ x0: W * 0.24, x1: W * 0.76, y: H - safeBot - 38 * S });
+// 하단 알약(px0~px1) 안: 왼쪽 '각도', 가운데 트랙(x0~x1), 오른쪽 값. 입력 판정도 이 트랙 기준
+const slider = () => { const px0 = 16 * S, px1 = W - 16 * S; return { px0, px1, x0: px0 + 64 * S, x1: px1 - 58 * S, y: H - safeBot - 38 * S }; };
 function drawSlider() {
   const sl = slider(), mid = (sl.x0 + sl.x1) / 2, hw = (sl.x1 - sl.x0) / 2;
-  const active = !!(sliderDrag || twist);
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 8 * S;
-  ctx.beginPath(); ctx.moveTo(sl.x0, sl.y); ctx.lineTo(sl.x1, sl.y); ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  for (const deg of [-90, -45, 0, 45, 90]) {
-    const x = mid + deg / 90 * hw, th = deg === 0 ? 9 : 5;
-    ctx.fillRect(x - S, sl.y - th * S - 6 * S, 2 * S, th * S);
-  }
-  const tx = mid + knife.phi / PHI_MAX * hw;
-  ctx.fillStyle = active ? '#ff7043' : '#fff';
-  ctx.beginPath(); ctx.arc(tx, sl.y, (active ? 13 : 11) * S, 0, TAU); ctx.fill();
-  ctx.save(); ctx.translate(tx, sl.y); ctx.rotate(knife.phi); // 손잡이 안에 현재 칼 방향 표시
-  ctx.strokeStyle = active ? '#fff' : '#546e7a'; ctx.lineWidth = 2.5 * S;
-  ctx.beginPath(); ctx.moveTo(0, -7 * S); ctx.lineTo(0, 7 * S); ctx.stroke();
+  const locked = curStage().lock && game.state !== 'title', active = !locked && !!(sliderDrag || twist);
+  pill(sl.px0, sl.y - 23 * S, sl.px1 - sl.px0, 46 * S, 0.6);
+  if (locked) ctx.globalAlpha = 0.45;
+  funText('각도', sl.px0 + 20 * S, sl.y + 1 * S, 16 * S, '#fff3e0', 'left', 'rgba(30,15,5,0.6)', 0.1);
+  funText(`${Math.round(knife.phi * 180 / Math.PI)}°`, sl.px1 - 20 * S, sl.y + 1 * S, 17 * S, '#fff', 'right', 'rgba(30,15,5,0.6)', 0.1);
+  const th = 8 * S;
+  rr(sl.x0, sl.y - th / 2, sl.x1 - sl.x0, th, th / 2); ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.fill();
+  const tg = ctx.createLinearGradient(sl.x0, 0, sl.x1, 0); tg.addColorStop(0, '#5fd3ff'); tg.addColorStop(1, '#2a7de1');
+  rr(sl.x0, sl.y - th / 2, sl.x1 - sl.x0, th, th / 2); ctx.fillStyle = tg; ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillRect(mid - 1 * S, sl.y - th / 2 - 5 * S, 2 * S, th + 10 * S); // 0° 표시
+  const tx = mid + knife.phi / PHI_MAX * hw, kr = (active ? 15 : 13) * S;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 6 * S; ctx.shadowOffsetY = 2 * S;
+  const kg = ctx.createRadialGradient(tx - kr * 0.3, sl.y - kr * 0.4, kr * 0.2, tx, sl.y, kr);
+  kg.addColorStop(0, '#ffffff'); kg.addColorStop(1, active ? '#ffd0bd' : '#dfe6ec');
+  ctx.fillStyle = kg; ctx.beginPath(); ctx.arc(tx, sl.y, kr, 0, TAU); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.translate(tx, sl.y); ctx.rotate(knife.phi); // 손잡이 안에 현재 칼 방향
+  ctx.strokeStyle = active ? '#ff7043' : '#7b8c97'; ctx.lineWidth = 2.5 * S; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(0, -6 * S); ctx.lineTo(0, 6 * S); ctx.stroke();
   ctx.restore();
-  ctx.lineCap = 'butt';
-  text('각도', sl.x0 - 16 * S, sl.y, 13 * S, '#e0f2f1', 'right', 800);
-  text(`${Math.round(knife.phi * 180 / Math.PI)}°`, sl.x1 + 16 * S, sl.y, 14 * S, '#fff', 'left', 800);
+  ctx.globalAlpha = 1;
+  if (locked) { // 자물쇠 + 고정 문구
+    const lx = mid, ly = sl.y - 32 * S;
+    ctx.font = `${16 * S}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    pill(lx - 62 * S, ly - 14 * S, 124 * S, 28 * S, 0.7);
+    ctx.fillText('🔒', lx - 40 * S, ly + 1 * S);
+    funText('각도 고정', lx + 10 * S, ly + 1 * S, 15 * S, '#ffd54f', 'center', 'rgba(30,15,5,0.7)', 0.12);
+  }
 }
 
 const soundBtn = () => ({ x: W - 34 * S, y: safeTop + 34 * S, r: 20 * S });
 function drawSoundBtn() {
   const b = soundBtn();
-  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(32,16,6,0.6)'; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,230,200,0.14)'; ctx.lineWidth = 1.2 * S; ctx.stroke();
   ctx.save(); ctx.translate(b.x, b.y); ctx.scale(S, S);
   ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.moveTo(-9, -4); ctx.lineTo(-4, -4); ctx.lineTo(2, -9); ctx.lineTo(2, 9); ctx.lineTo(-4, 4); ctx.lineTo(-9, 4); ctx.closePath(); ctx.fill();
@@ -990,47 +1443,288 @@ function drawSoundBtn() {
 }
 
 function drawHUD() {
-  const y = safeTop + 34 * S;
-  text(String(game.score), 18 * S, y - 4 * S, 30 * S, '#fff', 'left');
-  text(`썬 개수 ${game.stats.cuts} · 최고 콤보 ${game.stats.bestCombo}`, 18 * S, y + 24 * S, 12 * S, '#e0f2f1', 'left', 700);
-  if (game.combo >= 2) text(`${game.combo} COMBO`, W / 2 + 20 * S, y - 4 * S, 20 * S, '#ffd54f');
+  const st = game.stats, y = safeTop + 30 * S, x = 14 * S;
+  // 점수 | 👑 최고 점수
+  const shown = String(Math.round(game.shownScore)), counting = game.shownScore !== game.score;
+  ctx.font = `${32 * S}px ${FONT_FUN}`; const sw = ctx.measureText(shown).width;
+  const practice = game.mode === 'practice';
+  const bestLabel = practice ? '연습 모드' : `최고 점수 ${Math.max(st.bestScore || 0, game.score).toLocaleString('en-US')}`;
+  ctx.font = `${15 * S}px ${FONT_FUN}`; const bw = ctx.measureText(bestLabel).width;
+  pill(x, y - 21 * S, sw + bw + 74 * S, 42 * S);
+  funText(shown, x + 14 * S, y + 1 * S, 32 * S, counting ? '#ffe082' : '#fff', 'left');
+  ctx.fillStyle = 'rgba(255,230,200,0.35)'; ctx.fillRect(x + sw + 24 * S, y - 10 * S, 1.5 * S, 20 * S);
+  ctx.font = `${16 * S}px ${FONT}`; ctx.textAlign = 'left'; ctx.fillStyle = '#ffd54f'; ctx.fillText(practice ? '🔪' : '👑', x + sw + 32 * S, y + 1 * S);
+  funText(bestLabel, x + sw + 54 * S, y + 1 * S, 15 * S, '#fff3e0', 'left', 'rgba(40,20,8,0.6)', 0.12);
+  // 🔥 콤보
+  if (game.combo >= 1) {
+    const m = comboMult(game.combo), cy = y + 40 * S, label = m > 1 ? `콤보 ${game.combo} ×${+m.toFixed(2)}` : `콤보 ${game.combo}`;
+    ctx.font = `${18 * S}px ${FONT_FUN}`; const cw = ctx.measureText(label).width;
+    pill(x, cy - 17 * S, cw + 56 * S, 34 * S);
+    ctx.font = `${17 * S}px ${FONT}`; ctx.textAlign = 'left'; ctx.fillText('🔥', x + 12 * S, cy + 1 * S);
+    funText(label, x + 38 * S, cy + 1 * S, 18 * S, '#ffd54f', 'left');
+  }
   drawSoundBtn();
-  const y2 = safeTop + 86 * S;
-  if (game.state === 'aim' && game.stats.cuts < 3) {
+  drawLivesOrMenu(y + 40 * S);
+  // 타이머는 콤보와 같은 줄이면 콤보 배수 글자와 겹침 → 도마 위쪽 안 (결과 배지는 결과 때만이라 안 겹침)
+  if (game.mode === 'challenge' && curStage().time > 0 && ['drop', 'aim', 'chop'].includes(game.state)) drawTimer(board.y0 + 22 * S);
+  const y2 = safeTop + 118 * S; // 비율 바 / 안내문 줄 (도마 위쪽 146S 전에 끝남)
+  if (game.state === 'aim' && st.cuts < 3) {
     ctx.globalAlpha = 0.65 + 0.35 * Math.sin(game.time * 5);
     text('칼날과 수직으로 끌어서 위치 · 탭하면 자른다', W / 2, y2 - 8 * S, 13 * S, '#fff', 'center', 800);
     text('각도는 아래 슬라이더나 두 손가락 회전', W / 2, y2 + 10 * S, 12 * S, '#ffe082', 'center', 800);
     ctx.globalAlpha = 1;
   } else if (game.state === 'aim' || game.state === 'drop') {
-    text(food ? food.def.name : '', W / 2, y2, 15 * S, '#ffe0b2', 'center', 800);
+    const name = food ? food.def.name : '';
+    if (game.target !== 50) { // 목표 비율이 50이 아니면 크게 강조
+      funText(`${name} · ${game.target} : ${100 - game.target}로 자르기`, W / 2, y2, 18 * S, '#ffd54f');
+    } else funText(name, W / 2, y2, 17 * S, '#ffe0b2');
   }
   drawMeter(y2);
   drawSlider();
   if (game.state === 'result' && result.t > 1) {
     ctx.globalAlpha = Math.min(1, (result.t - 1) * 3) * (0.6 + 0.4 * Math.sin(game.time * 4));
-    text('탭해서 다음', W / 2, board.y1 - 28 * S, 14 * S, '#fff', 'center', 800);
+    funText(game.mode === 'challenge' && game.lives <= 0 ? '탭해서 결과 보기' : '탭해서 다음', W / 2, board.y1 - 26 * S, 15 * S, '#fff');
     ctx.globalAlpha = 1;
   }
 }
 
+function heart(x, y, r, fill) {
+  ctx.beginPath();
+  ctx.moveTo(x, y + r * 0.9);
+  ctx.bezierCurveTo(x - r * 1.5, y - r * 0.1, x - r * 0.8, y - r * 1.2, x, y - r * 0.45);
+  ctx.bezierCurveTo(x + r * 0.8, y - r * 1.2, x + r * 1.5, y - r * 0.1, x, y + r * 0.9);
+  ctx.fillStyle = fill; ctx.fill();
+  ctx.lineWidth = 2 * S; ctx.strokeStyle = fill === '#ff4d5e' ? 'rgba(60,10,10,0.8)' : 'rgba(255,230,200,0.45)'; ctx.stroke();
+}
+// 오른쪽 2번째 줄: 도전 = 목숨 하트, 연습 = '메뉴' 버튼
+const menuBtn = () => ({ x: W - 14 * S - 70 * S, y: safeTop + 70 * S - 17 * S, w: 70 * S, h: 34 * S });
+function drawLivesOrMenu(cy) {
+  if (game.mode === 'practice') {
+    const b = menuBtn(); pill(b.x, b.y, b.w, b.h);
+    funText(game.kbd ? '메뉴 Esc' : '메뉴', b.x + b.w / 2, b.y + b.h / 2 + 1 * S, (game.kbd ? 13 : 16) * S, '#fff');
+    return;
+  }
+  const r = 10 * S, gap = 26 * S, w = gap * LIVES_MAX + 14 * S, x0 = W - 14 * S - w;
+  pill(x0, cy - 17 * S, w, 34 * S);
+  const fx = game.lifeFx;
+  for (let i = 0; i < LIVES_MAX; i++) {
+    const hx = x0 + 7 * S + gap * (i + 0.5);
+    let sc = 1, dx = 0;
+    if (fx && fx.i === i) {
+      if (fx.d < 0) { dx = Math.sin(fx.t * 40) * 4 * S * Math.max(0, 1 - fx.t * 2); sc = 1 + 0.4 * Math.max(0, 1 - fx.t * 3); }
+      else sc = fx.t < 0.3 ? easeOutBack(fx.t / 0.3) * 1.3 : 1.3 - 0.3 * Math.min(1, (fx.t - 0.3) * 3);
+    }
+    ctx.save(); ctx.translate(hx + dx, cy + 1 * S); ctx.scale(sc, sc);
+    heart(0, 0, r, i < game.lives ? '#ff4d5e' : 'rgba(40,20,10,0.55)');
+    ctx.restore();
+  }
+}
+// 가운데 2번째 줄: 남은 시간 막대 (조준 중에만 줄어듦, 3초 이하 빨강+깜빡)
+function drawTimer(cy) {
+  const st = curStage(), k = clamp(game.timer / st.time, 0, 1), w = 120 * S, x = W / 2 - w / 2 + 8 * S, h = 12 * S;
+  const low = game.timer < 3 && game.state === 'aim';
+  ctx.globalAlpha = low ? 0.75 + 0.25 * Math.sin(game.time * 14) : 1;
+  pill(x - 30 * S, cy - 15 * S, w + 40 * S, 30 * S);
+  funText(String(Math.ceil(game.timer)), x - 14 * S, cy + 1 * S, 18 * S, low ? '#ff8a80' : '#fff'); // 남은 초
+  rr(x, cy - h / 2, w, h, h / 2); ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.fill();
+  if (k > 0) { rr(x, cy - h / 2, Math.max(h, w * k), h, h / 2); ctx.fillStyle = low ? '#ff5252' : k < 0.5 ? '#ffc93c' : '#6be35f'; ctx.fill(); }
+  ctx.globalAlpha = 1;
+}
+// 둥근 버튼 (primary = 주황 그라데이션)
+function button(b, label, primary, focused) {
+  if (focused) { ctx.lineWidth = 3 * S; ctx.strokeStyle = '#fff'; rr(b.x - 5 * S, b.y - 5 * S, b.w + 10 * S, b.h + 10 * S, b.h / 2 + 5 * S); ctx.stroke(); } // 키보드 선택
+  const g = ctx.createLinearGradient(0, b.y, 0, b.y + b.h);
+  if (primary) { g.addColorStop(0, '#ffb74d'); g.addColorStop(1, '#f4511e'); } else { g.addColorStop(0, '#8d6e63'); g.addColorStop(1, '#5d4037'); }
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; rr(b.x, b.y + 4 * S, b.w, b.h, b.h / 2); ctx.fill();
+  rr(b.x, b.y, b.w, b.h, b.h / 2); ctx.fillStyle = g; ctx.fill();
+  ctx.lineWidth = 2.5 * S; ctx.strokeStyle = primary ? '#7a2400' : '#2e1a12'; ctx.stroke();
+  funText(label, b.x + b.w / 2, b.y + b.h / 2 + 1 * S, (primary ? 22 : 18) * S, '#fff', 'center', primary ? 'rgba(110,30,0,0.95)' : 'rgba(30,15,5,0.9)', 0.18);
+}
+// 마우스가 있는 기기(데스크톱)에서만 키보드 안내 표시
+const HAS_HOVER = (() => { try { return matchMedia('(hover: hover)').matches; } catch (e) { return false; } })();
+const hit = (b, x, y) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+const titleBtns = () => { const w = Math.min(260 * S, W - 60 * S), x = (W - w) / 2, y = H * 0.24 + 128 * S;
+  return { challenge: { x, y, w, h: 58 * S }, practice: { x: x + w * 0.12, y: y + 72 * S, w: w * 0.76, h: 46 * S } }; };
+const overBtns = () => { const w = Math.min(260 * S, W - 60 * S), x = (W - w) / 2, y = H * 0.24 + 250 * S;
+  return { again: { x, y, w, h: 58 * S }, practice: { x: x + w * 0.12, y: y + 72 * S, w: w * 0.76, h: 46 * S } }; };
+function drawOver() {
+  const o = game.over, k = easeOutBack(Math.min(1, o.t / 0.35)), st = game.stats;
+  ctx.fillStyle = `rgba(20,12,6,${0.62 * Math.min(1, o.t * 4)})`; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.translate(W / 2, H * 0.24); ctx.scale(k, k);
+  funText('게임 오버', 0, 0, 54 * S, '#ff8a65', 'center', 'rgba(70,20,5,0.95)', 0.22);
+  funText(o.score.toLocaleString('en-US'), 0, 74 * S, 64 * S, '#fff', 'center', 'rgba(70,30,5,0.95)', 0.2);
+  if (o.newBest) {
+    const a = 0.75 + 0.25 * Math.sin(game.time * 6);
+    ctx.globalAlpha = a; funText('👑 최고 기록!', 0, 122 * S, 22 * S, '#ffd54f', 'center', 'rgba(90,40,0,0.95)', 0.2); ctx.globalAlpha = 1;
+  } else funText(`최고 점수 ${(st.bestScore || 0).toLocaleString('en-US')}`, 0, 122 * S, 17 * S, '#ffe0b2', 'center', 'rgba(40,20,8,0.8)', 0.16);
+  const rows = [
+    ['도달', `${o.round}판 · ${stageFor(o.round) + 1}단계`],
+    ['PERFECT', `${o.perfects}개`],
+    ['가장 정확', o.bestDiff == null ? '-' : `${o.bestFood} ${o.bestDiff.toFixed(2)}%p`],
+  ];
+  const pw = Math.min(280 * S, W - 50 * S);
+  pill(-pw / 2, 146 * S, pw, rows.length * 26 * S + 14 * S, 0.5);
+  rows.forEach(([a, b], i) => {
+    const ry = 146 * S + 20 * S + i * 26 * S;
+    funText(a, -pw / 2 + 18 * S, ry, 15 * S, '#ffe0b2', 'left', 'rgba(30,15,5,0.6)', 0.1);
+    funText(b, pw / 2 - 18 * S, ry, 16 * S, '#fff', 'right', 'rgba(30,15,5,0.6)', 0.1);
+  });
+  ctx.restore();
+  if (o.t > 0.6) { const b = overBtns(); ctx.globalAlpha = Math.min(1, (o.t - 0.6) * 4); button(b.again, '다시 하기', true, game.kbd && game.sel === 0); button(b.practice, '연습 모드', false, game.kbd && game.sel === 1); ctx.globalAlpha = 1; }
+}
+
+// 기록 배너(🏆 음식별 최고 정확도 / 👑 최고 점수 갱신): 도마 아래쪽, 결과 뒤에 차례로 튀어나옴
+const BANNER_T0 = 0.5, BANNER_GAP = 0.25;
+function drawBanners() {
+  if (!result || !result.banners.length) return;
+  result.banners.forEach((b, i) => {
+    const t = result.t - BANNER_T0 - i * BANNER_GAP;
+    if (t <= 0) return;
+    const sc = t < 0.25 ? easeOutBack(t / 0.25) : 1, h = 46 * S, cy = board.y1 - 82 * S - i * (h + 8 * S);
+    ctx.font = `${17 * S}px ${FONT_FUN}`; const tw = ctx.measureText(b.text).width;
+    ctx.font = `${12 * S}px ${FONT_FUN}`; const w = Math.max(tw, ctx.measureText(b.sub).width) + 74 * S;
+    ctx.save(); ctx.translate(W / 2, cy); ctx.scale(sc, sc); ctx.globalAlpha = Math.min(1, t * 6);
+    const gg = ctx.createLinearGradient(0, -h / 2, 0, h / 2); gg.addColorStop(0, '#ffe27a'); gg.addColorStop(1, '#f59e0b');
+    rr(-w / 2, -h / 2, w, h, h / 2); ctx.fillStyle = gg; ctx.fill();
+    ctx.lineWidth = 2.5 * S; ctx.strokeStyle = '#7a3d00'; ctx.stroke();
+    ctx.font = `${22 * S}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(b.icon, -w / 2 + 28 * S, 1 * S);
+    funText(b.text, 14 * S, -7 * S, 17 * S, '#fff', 'center', 'rgba(110,50,0,0.95)', 0.2);
+    funText(b.sub, 14 * S, 12 * S, 12 * S, '#fff8e1', 'center', 'rgba(110,50,0,0.8)', 0.18);
+    ctx.restore();
+  });
+}
+
+// 결과 배지: 회전하는 후광(GOOD 이상) + 반짝이 + 그라데이션 글자 + 두꺼운 외곽선 + 비율/점수
+function drawBadge(t) {
+  const g = t.grade, sc = t.t < 0.22 ? easeOutBack(t.t / 0.22) : 1, size = t.size * 1.12;
+  ctx.save(); ctx.translate(t.x, t.y - Math.min(t.t, 0.4) * 20 * S);
+  if (g.burst) {
+    const R = size * 3.1, rot = game.time * 0.35;
+    ctx.save(); ctx.globalAlpha = Math.min(1, t.t * 4) * 0.85; ctx.rotate(rot);
+    const rg = ctx.createRadialGradient(0, 0, size * 0.2, 0, 0, R);
+    rg.addColorStop(0, `rgba(${g.burst},0.85)`); rg.addColorStop(0.45, `rgba(${g.burst},0.35)`); rg.addColorStop(1, `rgba(${g.burst},0)`);
+    ctx.fillStyle = rg;
+    for (let i = 0; i < 14; i++) { const a = i / 14 * TAU; ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R, a - 0.09, a + 0.09); ctx.closePath(); ctx.fill(); }
+    ctx.beginPath(); ctx.arc(0, 0, size * 1.25, 0, TAU); ctx.fill();
+    ctx.restore();
+    for (const [sx, sy, ss, ph] of [[-2.25, -0.25, 0.32, 0], [2.3, 0.05, 0.28, 1.7], [-1.85, 0.45, 0.18, 3.1], [1.95, -0.6, 0.2, 4.4]]) { // 반짝이 ✦
+      const tw = 0.55 + 0.45 * Math.sin(game.time * 6 + ph), r = size * ss * tw;
+      ctx.save(); ctx.translate(sx * size, sy * size); ctx.fillStyle = 'rgba(255,250,220,0.95)';
+      ctx.beginPath(); ctx.moveTo(0, -r); ctx.quadraticCurveTo(0, 0, r, 0); ctx.quadraticCurveTo(0, 0, 0, r); ctx.quadraticCurveTo(0, 0, -r, 0); ctx.quadraticCurveTo(0, 0, 0, -r); ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.save(); ctx.scale(sc, sc);
+  ctx.font = `${size}px ${FONT_FUN}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.lineWidth = size * 0.3; ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.strokeText(g.name, 0, size * 0.07); // 아래 그림자
+  ctx.lineWidth = size * 0.24; ctx.strokeStyle = g.line; ctx.strokeText(g.name, 0, 0);
+  const fg = ctx.createLinearGradient(0, -size * 0.5, 0, size * 0.5);
+  fg.addColorStop(0, g.pal[0]); fg.addColorStop(0.48, g.pal[1]); fg.addColorStop(1, g.pal[2]);
+  ctx.fillStyle = fg; ctx.fillText(g.name, 0, 0);
+  ctx.save(); ctx.beginPath(); ctx.rect(-size * 4, -size, size * 8, size * 0.62); ctx.clip(); // 윗부분 광택
+  ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillText(g.name, 0, 0); ctx.restore();
+  ctx.restore();
+  if (t.sub) funText(t.sub, 0, size * 0.92, size * 0.5, t.subColor || '#fff', 'center', 'rgba(60,30,10,0.95)', 0.2);
+  if (t.sub2) {
+    const s2 = size * 0.48, y2 = size * 1.58;
+    ctx.font = `${s2}px ${FONT_FUN}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    ctx.lineWidth = s2 * 0.24; ctx.strokeStyle = 'rgba(70,35,0,0.95)'; ctx.strokeText(t.sub2, 0, y2);
+    const yg = ctx.createLinearGradient(0, y2 - s2 / 2, 0, y2 + s2 / 2); yg.addColorStop(0, '#fff6a8'); yg.addColorStop(1, '#ffb300');
+    ctx.fillStyle = yg; ctx.fillText(t.sub2, 0, y2);
+  }
+  ctx.restore();
+}
+
+// 조각이 갈라지는 순간 바깥쪽 위에서 튀는 노란 효과선 3개 (k: 0→1 진행도)
+function drawPop(b, k) {
+  const n = { x: Math.cos(b.a) * b.side, y: Math.sin(b.a) * b.side }; // 조각이 벌어지는 방향(칼 법선)
+  let top = Infinity; for (const p of b.parts) if (p.main) for (const q of p.pts) top = Math.min(top, q.y);
+  const base = toWorld(b, { x: b.cutX + b.side * b.uwLabel * 0.85, y: top * 0.75 });
+  const len = 16 * S * (0.6 + 0.4 * easeOutCubic(k)), off = 10 * S + 14 * S * easeOutCubic(k);
+  ctx.save(); ctx.globalAlpha = (1 - k) * Math.min(1, k * 8); ctx.strokeStyle = '#ffe27a'; ctx.lineCap = 'round'; ctx.lineWidth = 4 * S;
+  for (const ang of [-0.75, -0.2, 0.35]) { // 바깥 + 위쪽으로 부채꼴
+    const vx = n.x * Math.cos(ang) - n.y * Math.sin(ang), vy = n.x * Math.sin(ang) + n.y * Math.cos(ang) - 0.55; // 법선을 ang만큼 돌리고 위로 기울임
+    const L = Math.hypot(vx, vy) || 1, ux = vx / L, uy = vy / L;
+    ctx.beginPath(); ctx.moveTo(base.x + ux * off, base.y + uy * off); ctx.lineTo(base.x + ux * (off + len), base.y + uy * (off + len)); ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawMeter(y) {
   if (!result) return;
-  const w = Math.min(W * 0.62, 260 * S), x = (W - w) / 2, h = 12 * S;
+  const W2 = Math.min(W - 28 * S, 360 * S), x = (W - W2) / 2, h = 40 * S, pad = 76 * S;
   const shown = lerp(50, result.leftPct, easeOutCubic(Math.min(1, result.t / 0.4)));
   ctx.globalAlpha = Math.min(1, result.t * 5);
-  rr(x - 3 * S, y - h / 2 - 3 * S, w + 6 * S, h + 6 * S, 9 * S); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fill();
-  ctx.save(); rr(x, y - h / 2, w, h, 6 * S); ctx.clip();
-  ctx.fillStyle = '#ff8a65'; ctx.fillRect(x, y - h / 2, w * shown / 100, h);
-  ctx.fillStyle = '#4dd0e1'; ctx.fillRect(x + w * shown / 100, y - h / 2, w * (1 - shown / 100), h);
+  pill(x, y - h / 2, W2, h, 0.6);
+  const bx = x + pad, bw = W2 - pad * 2, bh = 16 * S;
+  rr(bx, y - bh / 2, bw, bh, bh / 2); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fill();
+  ctx.save(); rr(bx, y - bh / 2, bw, bh, bh / 2); ctx.clip();
+  const gl = ctx.createLinearGradient(0, y - bh / 2, 0, y + bh / 2); gl.addColorStop(0, '#ffb3c1'); gl.addColorStop(1, '#ff5c7a');
+  const gr = ctx.createLinearGradient(0, y - bh / 2, 0, y + bh / 2); gr.addColorStop(0, '#9be7ff'); gr.addColorStop(1, '#1fa8f0');
+  ctx.fillStyle = gl; ctx.fillRect(bx, y - bh / 2, bw * shown / 100, bh);
+  ctx.fillStyle = gr; ctx.fillRect(bx + bw * shown / 100, y - bh / 2, bw * (1 - shown / 100), bh);
+  ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.fillRect(bx, y - bh / 2 + 2 * S, bw, 3 * S); // 광택
   ctx.restore();
-  ctx.fillStyle = '#fff'; ctx.fillRect(W / 2 - 1.5 * S, y - h / 2 - 5 * S, 3 * S, h + 10 * S);
-  text(shown.toFixed(2), x - 8 * S, y, 13 * S, '#ffccbc', 'right', 800);
-  text((100 - shown).toFixed(2), x + w + 8 * S, y, 13 * S, '#b2ebf2', 'left', 800);
+  const gx = bx + bw * (result.goal != null ? result.goal : 50) / 100; // 목표 기준선 (기본 50%)
+  ctx.fillStyle = '#fff'; rr(gx - 2 * S, y - bh / 2 - 6 * S, 4 * S, bh + 12 * S, 2 * S); ctx.fill();
+  funText(`${shown.toFixed(2)}%`, x + pad / 2 + 2 * S, y + 1 * S, 16 * S, '#ff8fa3', 'center', 'rgba(30,10,10,0.8)', 0.14);
+  funText(`${(100 - shown).toFixed(2)}%`, x + W2 - pad / 2 - 2 * S, y + 1 * S, 16 * S, '#79d8ff', 'center', 'rgba(5,20,35,0.8)', 0.14);
   ctx.globalAlpha = 1;
+}
+
+// 카메라: 초점 p를 화면 중앙 쪽으로 끌어오며 확대. 배경이 화면을 못 덮는 쪽으로는 이동을 막음
+function applyCam() {
+  if (!cam || cam.k <= 0) return;
+  const Z = cam.kind === 'full' ? CAM_ZOOM : CAM_SHORT_ZOOM, z = 1 + (Z - 1) * cam.k, k = cam.k;
+  const sx = lerp(cam.p.x, W / 2, k), sy = lerp(cam.p.y, H * 0.46, k);
+  const tx = clamp(sx - cam.p.x * z, W - W * z, 0), ty = clamp(sy - cam.p.y * z, H - H * z, 0);
+  ctx.translate(tx, ty); ctx.scale(z, z);
+}
+// X-ray: 잘리는 선(현)이 칼이 들어갈수록 빛나고, 닿는 순간 번쩍
+function drawCamXray() {
+  const c = cam;
+  if (!c || c.kind !== 'full' || c.phase === 'in') return;
+  const r = c.hit ? 1 : knife.phase === 'drop' ? 0.35 + 0.65 * clamp(1 - knife.h / (knife.h0 || 1), 0, 1) : 0.35;
+  const fade = c.phase === 'out' ? 1 - Math.min(1, c.t / CAM_T.out) : 1;
+  const burst = c.phase === 'hit' ? Math.max(0, 1 - c.t / 0.25) : 0;
+  const a = kToWorld(c.F, 0, c.y0), b = kToWorld(c.F, 0, c.y1);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+  for (const [w, al] of [[28, 0.16], [12, 0.35], [4, 0.9]]) {
+    ctx.strokeStyle = `rgba(255,240,200,${al * (0.25 + 0.75 * r) * fade})`; ctx.lineWidth = w * S * (1 + burst * 1.5) / (1 + (CAM_ZOOM - 1) * c.k) * 1.6;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  ctx.restore();
+}
+// 화면 오버레이: 레터박스 + 비네트 + "50.00 : 50.00" 도장
+function drawCamOverlay() {
+  const c = cam;
+  if (!c || c.kind !== 'full') return;
+  const k = c.k;
+  const vg = ctx.createRadialGradient(W / 2, H * 0.46, Math.min(W, H) * 0.25, W / 2, H * 0.46, Math.max(W, H) * 0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, `rgba(0,0,0,${0.7 * k})`);
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  const bh = H * 0.1 * k; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, bh); ctx.fillRect(0, H - bh, W, bh);
+  if (c.phase === 'in' || c.phase === 'cut') {
+    ctx.globalAlpha = k * (0.6 + 0.4 * Math.sin(game.time * 20));
+    funText('PERFECT CUT', W / 2, bh / 2 + 2 * S, 16 * S, '#ffd54f', 'center', 'rgba(0,0,0,0.9)', 0.12);
+    ctx.globalAlpha = 1;
+  }
+  if (c.hit && (c.phase === 'hit' || c.phase === 'out')) {
+    const t = c.phase === 'hit' ? c.t : CAM_T.hit + c.t, sc = t < 0.18 ? 2.2 - 1.2 * easeOutBack(t / 0.18) : 1;
+    // 위치: 화면 아래쪽(줌인된 재료 아래). 위쪽은 줌아웃 때 PERFECT 배지 자리라 겹침. 줌아웃 앞부분에 빨리 사라짐
+    ctx.save(); ctx.globalAlpha = c.phase === 'out' ? Math.max(0, 1 - c.t / (CAM_T.out * 0.5)) : 1;
+    ctx.translate(W / 2, H * 0.76); ctx.rotate(-0.08); ctx.scale(sc, sc);
+    const sz = Math.min(54 * S, W / 7.5);
+    rr(-sz * 3.6, -sz * 0.75, sz * 7.2, sz * 1.5, sz * 0.3); ctx.lineWidth = 4 * S; ctx.strokeStyle = '#ffd54f'; ctx.stroke();
+    funText(c.split, 0, 2 * S, sz, '#ffe27a', 'center', 'rgba(90,30,0,0.95)', 0.22);
+    ctx.restore();
+  }
 }
 
 function draw() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = '#3b2314'; ctx.fillRect(0, 0, W, H);
+  ctx.save(); applyCam();
   drawCounter();
 
   ctx.save();
@@ -1049,11 +1743,18 @@ function draw() {
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
   }
   drawKnifeAll();
+  drawCamXray();
   for (const b of halves) {
     if (!b.label || !b.sec) continue;
-    const ctr = toWorld(b, { x: b.cutX, y: b.sec.yc });
-    ctx.globalAlpha = Math.max(0, Math.min(1, b.labelT * 3, b.alpha));
-    text(b.label, ctr.x, ctr.y, 17 * S, '#fff');
+    // 라벨은 조각 안쪽(잘린 선에서 조각 쪽으로 살짝)에, 어두운 알약으로
+    if (b.uwLabel == null) { let w = 0; for (const p of b.parts) if (p.main) for (const q of p.pts) w = Math.max(w, b.side * (q.x - b.cutX)); b.uwLabel = w; }
+    const ctr = toWorld(b, { x: b.cutX + b.side * Math.min(b.uwLabel * 0.45, 60 * S), y: b.sec.yc });
+    const a = Math.max(0, Math.min(1, b.labelT * 3, b.alpha));
+    ctx.globalAlpha = a;
+    ctx.font = `${17 * S}px ${FONT_FUN}`; const lw = ctx.measureText(b.label).width + 22 * S;
+    pill(ctr.x - lw / 2, ctr.y - 15 * S, lw, 30 * S, 0.55);
+    funText(b.label, ctr.x, ctr.y + 1 * S, 17 * S, '#fff', 'center', 'rgba(30,15,5,0.5)', 0.08);
+    if (result && result.grade && result.grade.burst && b.labelT < 0.9) drawPop(b, b.labelT / 0.9);
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'lighter';
@@ -1063,22 +1764,32 @@ function draw() {
   }
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
   ctx.restore();
+  ctx.restore(); // applyCam
 
   if (flash) { ctx.fillStyle = `rgba(${flash.c},${0.4 * flash.t / flash.dur})`; ctx.fillRect(0, 0, W, H); }
+  drawCamOverlay(); // 번쩍임 위에 레터박스·도장 (레터박스가 물들지 않게)
 
   if (game.state === 'title') {
     ctx.fillStyle = 'rgba(20,25,30,0.5)'; ctx.fillRect(0, 0, W, H);
     const y = H * 0.24, st = game.stats;
-    text('반띵!', W / 2, y, 72 * S, '#fff');
+    funText('반띵!', W / 2, y, 80 * S, '#ffd54f', 'center', 'rgba(70,30,5,0.95)', 0.22);
     text('위에서 보고, 정확히 반으로', W / 2, y + 60 * S, 18 * S, '#ffe082', 'center', 800);
     text('끌어서 조준 · 슬라이더로 각도 · 탭하면 자른다', W / 2, y + 92 * S, 14 * S, '#fff', 'center', 700);
-    if (Math.sin(game.time * 5) > -0.3) text('탭해서 시작', W / 2, y + 140 * S, 22 * S, '#fff', 'center', 800);
-    if (st.cuts) text(`지금까지 ${st.cuts}개 · PERFECT ${st.perfects} · 최고 콤보 ${st.bestCombo}`, W / 2, y + 176 * S, 13 * S, '#e0f2f1', 'center', 700);
+    const tb = titleBtns();
+    button(tb.challenge, '도전 모드', true, game.kbd && game.sel === 0);
+    button(tb.practice, '연습 모드', false, game.kbd && game.sel === 1);
+    const ly = tb.practice.y + tb.practice.h + 30 * S;
+    text('도전: 목숨 3개 · 오차 2.5%p 넘으면 −1 · PERFECT면 +1', W / 2, ly, 12 * S, '#ffe0b2', 'center', 700);
+    if (st.bestScore || st.bestDiff != null) text(`최고 점수 ${(st.bestScore || 0).toLocaleString('en-US')}${st.bestRound ? ` · 최고 ${st.bestRound}판` : ''}${st.bestDiff != null ? ` · 최소 오차 ${st.bestDiff.toFixed(2)}%p` : ''}`, W / 2, ly + 26 * S, 13 * S, '#ffe082', 'center', 700);
+    if (HAS_HOVER) text('키보드: ↑↓ 선택 · Enter 시작 · P 연습 · Esc 메뉴', W / 2, H - safeBot - 92 * S, 12 * S, 'rgba(255,240,220,0.75)', 'center', 700);
+    if (st.cuts) text(`지금까지 ${st.cuts}개 · PERFECT ${st.perfects} · 최고 콤보 ${st.bestCombo}`, W / 2, ly + 48 * S, 13 * S, '#e0f2f1', 'center', 700);
     drawSoundBtn();
     return;
   }
+  if (cam && cam.kind === 'full' && cam.phase !== 'out') return; // 캠 중엔 HUD·배지 숨김 (줌아웃부터 보임)
   drawHUD();
   for (const t of texts) {
+    if (t.grade) { drawBadge(t); continue; }
     const sc = t.t < 0.18 ? easeOutBack(t.t / 0.18) : 1;
     ctx.globalAlpha = t.t > t.dur - 0.3 ? (t.dur - t.t) / 0.3 : 1;
     ctx.save(); ctx.translate(t.x, t.y - Math.min(t.t, 0.4) * 20 * S); ctx.scale(sc, sc);
@@ -1088,6 +1799,8 @@ function draw() {
     ctx.restore();
   }
   ctx.globalAlpha = 1;
+  drawBanners();
+  if (game.state === 'over') drawOver();
 }
 
 // ===== 사운드 (WebAudio 합성, 파일 없음) =====
@@ -1145,6 +1858,13 @@ function tone(freq, t, dur, type = 'sine', vol = 0.18) {
 }
 function sfxNotes(fs) { if (!audioOn()) return; const t = AC.currentTime + 0.05; fs.forEach((f, i) => tone(f, t + i * 0.08, 0.2, 'triangle')); }
 function sfxPerfect() { sfxNotes([784, 988, 1319, 1568]); }
+function sfxCamIn() { if (!audioOn()) return; const t = AC.currentTime + 0.02; tone(55, t, 0.18, 'sine', 0.35); tone(55, t + 0.22, 0.18, 'sine', 0.25); } // 심장 쿵쿵
+function sfxCamHit() { // 낮은 쿵 + 금속 울림
+  if (!audioOn()) return; const t = AC.currentTime + 0.01;
+  tone(60, t, 0.7, 'sine', 0.5); tone(90, t, 0.5, 'triangle', 0.25);
+  tone(2093, t + 0.02, 1.1, 'sine', 0.07); tone(2637, t + 0.02, 0.9, 'sine', 0.05);
+  noiseHit(t, 0.12, 'lowpass', 900, 0.8, 0.002, 0.35, 0.1);
+}
 function vibrate(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { /* 미지원 */ } }
 
 // ===== 입력 / 루프 =====
@@ -1159,6 +1879,8 @@ const pairAngle = () => { const [a, b] = [...pointers.values()]; return Math.ata
 cv.addEventListener('pointerdown', e => {
   e.preventDefault();
   audioInit();
+  game.kbd = false; // 포인터를 쓰면 키보드 선택 표시 숨김
+  if (skipCam()) return; // 퍼펙트 캠 중 탭 = 건너뛰기
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { cv.setPointerCapture(e.pointerId); } catch (err) { /* 미지원 */ }
   if (pointers.size === 2 && canAim()) { twist = { ang0: pairAngle(), phi0: knife.phi }; drag = sliderDrag = null; return; }
@@ -1167,8 +1889,11 @@ cv.addEventListener('pointerdown', e => {
   if (Math.hypot(e.clientX - sb.x, e.clientY - sb.y) < sb.r + 8 * S) {
     game.muted = game.stats.muted = !game.muted; saveStats(); return;
   }
-  if (game.state === 'title') { startGame(); return; }
-  if (game.state === 'result') { if (result.t > 0.5) nextRound(); return; }
+  const px = e.clientX, py = e.clientY;
+  if (game.state === 'title') { const b = titleBtns(); if (hit(b.challenge, px, py)) startGame('challenge'); else if (hit(b.practice, px, py)) startGame('practice'); return; }
+  if (game.state === 'over') { if (game.over.t < 0.6) return; const b = overBtns(); if (hit(b.again, px, py)) startGame('challenge'); else if (hit(b.practice, px, py)) startGame('practice'); return; }
+  if (game.mode === 'practice' && hit(menuBtn(), px, py) && game.state !== 'chop') { toTitle(); return; }
+  if (game.state === 'result') { if (result.t > 0.5) advance(); return; }
   if (!canAim()) return;
   const sl = slider();
   if (Math.abs(e.clientY - sl.y) < 30 * S && e.clientX > sl.x0 - 50 * S && e.clientX < sl.x1 + 50 * S) {
@@ -1208,27 +1933,58 @@ function endPointer(e) {
 cv.addEventListener('pointerup', endPointer);
 cv.addEventListener('pointercancel', endPointer);
 addEventListener('keydown', e => {
-  const deg = Math.PI / 180;
+  const deg = Math.PI / 180, wasKbd = game.kbd;
+  game.kbd = true;
+  if (!e.repeat && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') && skipCam()) { e.preventDefault(); return; }
   if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
     e.preventDefault();
     if (game.state === 'aim') moveKnife((e.code === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 8 : 0.5) * S);
   } else if (e.code === 'KeyQ' || e.code === 'KeyE') {
     if (canAim()) rotateKnife(knife.phi + (e.code === 'KeyQ' ? -1 : 1) * (e.shiftKey ? 5 : 1) * deg);
+  } else if ((e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'Tab') && (game.state === 'title' || game.state === 'over')) {
+    // 타이틀/게임 오버: 위아래(또는 Tab)로 버튼 선택 → Enter/Space로 실행
+    e.preventDefault(); if (wasKbd) game.sel = game.sel ? 0 : 1; // 첫 키는 선택 표시만
+  } else if (e.repeat && (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyP' || e.code === 'Escape')) {
+    e.preventDefault(); // 꾹 누른 키의 자동 반복으로 시작→자르기→다음 판이 연달아 일어나지 않게 (조준 키는 반복 허용)
+  } else if (e.code === 'KeyP' && (game.state === 'title' || (game.state === 'over' && game.over.t > 0.6))) {
+    audioInit(); startGame('practice'); // 연습 모드 바로가기
+  } else if (e.code === 'Escape' && game.mode === 'practice' && game.state !== 'title' && game.state !== 'chop') {
+    toTitle(); // 연습 모드 '메뉴' 버튼과 같음
   } else if (e.code === 'Space' || e.code === 'Enter') {
     e.preventDefault();
     audioInit();
-    if (game.state === 'title') startGame();
-    else if (game.state === 'result') { if (result.t > 0.5) nextRound(); }
+    const pick = game.sel ? 'practice' : 'challenge';
+    if (game.state === 'title') startGame(pick);
+    else if (game.state === 'over') { if (game.over.t > 0.6) startGame(pick); }
+    else if (game.state === 'result') { if (result.t > 0.5) advance(); }
     else chop();
   }
 });
+// 칼을 내리는 중 화면 크기가 바뀌면: 음식·칼선·캠 초점을 옛 도마 → 새 도마로 같은 비율(균일 배율)로 옮김.
+// 다시 만들면 미리 본 절단과 달라지고, 그대로 두면 좁아진 화면 밖에서 잘릴 수 있음. 균일 배율이라 면적 비율(판정)은 그대로.
+function remapChop(ob) {
+  const s = Math.min((board.x1 - board.x0) / (ob.x1 - ob.x0), (board.y1 - board.y0) / (ob.y1 - ob.y0));
+  const ocx = (ob.x0 + ob.x1) / 2, ocy = (ob.y0 + ob.y1) / 2, ncx = (board.x0 + board.x1) / 2, ncy = (board.y0 + board.y1) / 2;
+  const m = (x, y) => ({ x: ncx + (x - ocx) * s, y: ncy + (y - ocy) * s });
+  const w = m(food.x, food.y); food.x = w.x; food.y = w.y;
+  for (const p of food.parts) { p.pts = p.pts.map(q => ({ x: q.x * s, y: q.y * s })); p.po = { x: p.po.x * s, y: p.po.y * s }; p.k *= s; }
+  food.k *= s; if (food.top != null) { food.top = m(0, food.top).y; food.bottom = m(0, food.bottom).y; }
+  const f = m(knife.fx, knife.fy); knife.fx = f.x; knife.fy = f.y;
+  knife.d *= s; knife.dMax *= s; knife.half *= s;
+  if (knife.cut) { const c = m(knife.cut.px, knife.cut.py); knife.cut = { ...knife.cut, px: c.x, py: c.y }; }
+  if (cam) { cam.p = m(cam.p.x, cam.p.y); if (cam.F) cam.F = knife.cut; if (cam.y0 != null) { cam.y0 *= s; cam.y1 *= s; } }
+}
 addEventListener('resize', () => {
+  const ob = board;
   resize();
+  if (game.state === 'chop' && food && ob) remapChop(ob);
   halves = []; drops = []; stains = []; bits = [];
-  if (food) {
+  // 칼을 내리는 중(chop)이면 음식·칼 위치가 이미 확정(퍼펙트 캠은 이 모양으로 미리 판정) → 다시 만들면 미리 본 결과와 실제 절단이 달라짐. 그대로 둠
+  if (food && game.state !== 'chop') {
     const e = food.enterT;
     food = spawnFood(food.def); food.enterT = e;
     aimKnife(food);
+    if (game.state === 'drop' || game.state === 'aim') setupMove(food); // 안 하면 화면 회전 시 그 판은 물체가 멈춤
   }
 });
 
@@ -1238,15 +1994,16 @@ aimKnife(food);
 knife.d = -knife.dMax;
 
 let last = performance.now();
+// 탭이 숨겨진 동안은 일시정지: 돌아오면 기준 시각을 다시 잡아 그 사이 시간이 제한시간에서 빠지지 않게
+document.addEventListener('visibilitychange', () => { if (!document.hidden) last = performance.now(); });
 function frame(now) {
-  const rdt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+  const wdt = Math.min(1, Math.max(0, (now - last) / 1000)); // 실제 경과 (탭 숨김 구간은 visibilitychange에서 빼줌)
+  const rdt = Math.min(0.05, wdt);
   last = now;
-  let dt = rdt;
-  if (hitstop > 0) { hitstop -= rdt; dt = 0; }            // 타격 순간 정지
-  else if (slowmo > 0) { slowmo -= rdt; dt = rdt * 0.3; } // PERFECT 슬로모션
+  const dt = rdt * timeScale(rdt); // 퍼펙트 캠 / 타격 순간 정지 / PERFECT 슬로모션
   if (shakeT > 0) shakeT -= rdt;
   if (flash && (flash.t -= rdt) <= 0) flash = null;
-  update(dt, rdt);
+  update(dt, rdt, wdt);
   draw();
   requestAnimationFrame(frame);
 }

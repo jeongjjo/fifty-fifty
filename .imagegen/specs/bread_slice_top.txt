@@ -1,0 +1,10 @@
+Use case: stylized-concept
+Asset type: top-down game sprite for a food-cutting mobile game (one slice of white sandwich bread lying flat)
+Input images: Image 1: style reference mockup of the target game. Use it ONLY for art style, rendering quality, warm lighting and the look of the bread slices (fluffy crumb face with a golden-brown crust rim). Do NOT copy its layout, UI, text, board, knife, background, or the fact that its bread is already cut.
+Primary request: ONE whole uncut slice of soft white sandwich bread (shokupan slice), seen from directly above
+Subject: the slice lies flat; we see its large cut face: soft cream-white crumb with fine irregular air pores, framed by an even golden-brown crust rim about 6% of the slice width. Classic sandwich-bread silhouette: straight bottom edge and straight sides with rounded bottom corners, and a wider rounded "muffin top" dome at the top with two soft shoulders (like the bread slice icon). Upright: dome at the top. Slightly toasted golden crust with a soft highlight.
+Style/medium: high-quality casual mobile game illustration matching Image 1, clean stylized 2D with soft painterly shading, appetizing, crisp silhouette, no black outline
+Lighting/mood: warm soft light from upper-left, gentle ambient occlusion only inside the crust rim
+Composition/framing: strict orthographic top-down view, no perspective, no visible thickness or side wall; slice centered, about 86% of the canvas height; square canvas
+Constraints: single isolated object, transparent background with real alpha channel, symmetric left-right silhouette, clean edge
+Avoid: cut line, knife, crumbs around, cast shadow, drop shadow, halo, plate, board, butter, jam, text, logo, watermark, checkerboard pattern

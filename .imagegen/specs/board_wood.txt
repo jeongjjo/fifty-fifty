@@ -1,0 +1,9 @@
+Use case: stylized-concept
+Asset type: seamless tileable game texture (surface of a wooden kitchen cutting board, seen from directly above)
+Primary request: light beech / maple end-grain-free cutting board surface with long horizontal wood grain
+Subject: smooth sanded wood planks running left to right, warm honey-beige tone around #dcae78 with slightly darker grain lines around #c4915a; very faint fine knife scratches; no knots dominating
+Style/medium: high-quality casual mobile game illustration, clean stylized 2D, soft painterly shading, subtle realistic wood texture, matching a cozy kitchen game
+Lighting/mood: flat even top light, no vignette, no lighting gradient across the image
+Composition/framing: flat texture viewed straight on, fills the frame edge to edge, uniform density, grain strictly horizontal; square 1024x1024
+Constraints: seamless tileable on all four edges (left matches right, top matches bottom); no board edges, no corners, no handle hole
+Avoid: text, logo, watermark, food, knife, objects, stains, strong contrast stripes, perspective, vignette

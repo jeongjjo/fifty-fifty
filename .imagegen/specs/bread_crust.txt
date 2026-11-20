@@ -1,0 +1,10 @@
+Use case: stylized-concept
+Asset type: seamless tileable game texture (golden-brown bread crust surface)
+Primary request: baked bread crust surface texture
+Subject: close-up of the smooth golden-brown top crust of shokupan; subtle fine cracks, gentle mottling of lighter and darker browns, tiny glossy highlights
+Style/medium: high-quality casual mobile game illustration, clean stylized 2D, soft painterly shading, subtle realistic bread texture, crisp silhouette, no black outline
+Lighting/mood: soft top light from upper-left, gentle ambient occlusion only inside the object, warm and appetizing
+Color palette: golden-brown crust around #c97c32 with lighter honey highlights; crumb is warm cream #fff0d0 with soft beige pores; all three bread assets share this exact palette and lighting
+Composition/framing: flat texture viewed straight on, fills the frame edge to edge, uniform, no focal point, no vignette, no lighting gradient across the image; square
+Constraints: seamless tileable on all four edges so it can repeat and be split without visible seams; color must match the top crust of the loaf sprite
+Avoid: text, logo, watermark, shadows, objects, crumb interior, vignette, perspective

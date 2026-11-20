@@ -1,0 +1,9 @@
+Use case: stylized-concept
+Asset type: top-down game sprite for a food-cutting mobile game (object top surface)
+Primary request: one whole round watermelon seen from directly above
+Subject: deep green rind with classic dark green wavy stripes running top to bottom, slightly lighter green between stripes, subtle waxy sheen
+Style/medium: high-quality casual mobile game illustration, clean stylized 2D with soft painterly shading, appetizing, subtle texture, crisp silhouette, no black outline
+Lighting/mood: warm soft light from upper-left, small soft specular highlight at upper-left, gentle ambient occlusion only inside the object; no cast shadow on the ground (the game draws its own shadow)
+Composition/framing: strict orthographic top-down view, camera directly above, no perspective, no visible sides; perfectly round silhouette seen from above; object centered, about 86% of the canvas; square canvas
+Constraints: single isolated whole uncut object, transparent background with real alpha channel, nearly left-right symmetric silhouette, clean edge
+Avoid: cut, slice, knife, cast shadow, drop shadow, halo, plate, board, leaves around, water drops, text, logo, watermark, checkerboard pattern

@@ -1,0 +1,9 @@
+Use case: stylized-concept
+Asset type: cut-face texture for a food-cutting mobile game (cross-section)
+Primary request: the cross-section of an orange cut exactly through its middle
+Subject: classic citrus wheel: 10 juicy orange segments radiating from a small pale center, thin white membranes between segments, a thin white pith ring and a thin orange peel ring at the edge, glistening juicy vesicles
+Style/medium: high-quality casual mobile game illustration, clean stylized 2D with soft painterly shading, appetizing, subtle texture, crisp silhouette, no black outline
+Lighting/mood: warm soft light from upper-left, small soft specular highlight at upper-left, gentle ambient occlusion only inside the object; no cast shadow on the ground (the game draws its own shadow)
+Composition/framing: the cut face viewed straight on, perfectly circular cross-section disc centered, the circle touches all four edges of the square canvas; square canvas; corners outside the circle filled with the same flesh color (they will be clipped)
+Constraints: flat cut surface only, no perspective, no depth, no outer side of the fruit visible beyond a thin rind ring at the circle edge
+Avoid: whole fruit, second slice, knife, board, plate, juice puddle, text, logo, watermark, checkerboard pattern, transparent background

@@ -1,0 +1,10 @@
+Use case: stylized-concept
+Asset type: cut-face texture for a food-cutting mobile game (cross-section)
+Input images: Image 1: style reference only (a tomato cross-section already used in the game). Match its rendering quality, realism, gloss and color saturation. Do NOT copy its subject.
+Primary request: the cross-section of a fresh yellow lemon cut across its middle (lemon wheel)
+Subject: about 9 pale yellow segments full of translucent glistening juice vesicles radiating from a small pale center, a couple of small pale seeds, very thin soft membranes between segments (not bold white lines), a thin soft white pith ring and a thin bright yellow peel ring at the edge, wet glossy surface with tiny highlights
+Style/medium: high-quality casual mobile game illustration with near-photoreal food rendering, matching the realism of Image 1: glossy, translucent, juicy, soft natural shading, subtle texture, no cartoon outlines, no flat clip-art look
+Lighting/mood: warm soft light from upper-left, soft specular glints on wet surfaces, gentle ambient occlusion; no cast shadow on the ground
+Composition/framing: the cut face viewed straight on, perfectly circular cross-section disc centered, the circle touches all four edges of the square canvas; square canvas; corners outside the circle filled with a similar flesh color (they will be clipped)
+Constraints: flat cut surface only, no perspective, no depth, no outer side of the fruit visible beyond a thin rind ring at the circle edge
+Avoid: bold white lines, thick dark outline, cartoon style, whole fruit, second slice, knife, board, plate, juice puddle, text, logo, watermark, checkerboard pattern, transparent background

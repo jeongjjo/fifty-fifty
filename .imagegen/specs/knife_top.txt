@@ -1,0 +1,9 @@
+Use case: stylized-concept
+Asset type: top-down game sprite of a kitchen knife for a food-cutting mobile game (camera looks straight down at the board)
+Primary request: a chef's knife standing upright on its cutting edge, seen from directly above, so the blade is seen only from its spine
+Subject: one knife, perfectly vertical in the image, tip pointing UP, handle at the BOTTOM. The blade appears as a VERY THIN polished steel strip (its spine), only about 1/35 of the knife's total length wide, with a subtle bright highlight line along its center and a darker edge on the right side, tapering to a sharp point at the top. Below the blade: a short brushed-steel bolster slightly wider than the blade, then a dark walnut wooden handle seen from above, about 1/9 of the total length wide, rounded end, with three small steel rivets in a vertical row. Blade length is about 2/3 of the total length, handle about 1/3.
+Style/medium: high-quality casual mobile game illustration, clean stylized 2D, soft painterly shading, crisp silhouette, no black outline
+Lighting/mood: soft top light from upper-left
+Composition/framing: strict orthographic top-down view, no perspective; knife centered horizontally, spanning about 92% of the canvas height; portrait canvas 1024x1536; lots of empty transparent space left and right
+Constraints: single isolated object, transparent background with real alpha channel, perfectly straight and vertical, symmetric left-right except lighting
+Avoid: side view of the flat blade, wide blade, cast shadow, drop shadow, hand, cutting board, food, text, logo, watermark, checkerboard pattern

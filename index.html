@@ -5,10 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ffccbc">
+<meta name="theme-color" content="#3b2314">
 <title>반띵!</title>
+<!-- 점수·배지용 둥근 글꼴. media="print"로 받아 렌더/스크립트를 막지 않게 하고, 다 받으면 all로 전환.
+     (일반 stylesheet면 Google Fonts가 응답 안 할 때 아래 game.js 실행까지 멈춰 화면이 안 뜸. 못 받으면 시스템 글꼴) -->
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap" media="print" onload="this.media='all'">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #4e342e; overscroll-behavior: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #3b2314; overscroll-behavior: none; }
   canvas { display: block; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   /* 노치 영역 높이를 JS에서 읽기 위한 측정용 요소 */
   #safe { position: absolute; visibility: hidden; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }

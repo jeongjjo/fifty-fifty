@@ -1,0 +1,10 @@
+Use case: stylized-concept
+Asset type: full-screen portrait background for a mobile food-cutting game (the kitchen table under the cutting board)
+Input images: Image 1: style reference mockup of the target game. Match its background: warm dark-brown wooden table, gingham napkin, jam jar, butter, basil leaves, cozy warm lighting. Do NOT include its UI, text, cutting board, bread, knife or sparkles.
+Primary request: a cozy warm wooden kitchen table seen from above, with a few breakfast props placed only near the top corners
+Subject: dark warm walnut wood planks running horizontally across the whole image; top-left corner: a folded red-and-white gingham cloth napkin partly cut off by the image edge, with two basil leaves; top-right corner: a small glass jar of strawberry jam with twine bow and a block of butter on a small white dish, partly cut off by the edge, a few basil leaves. The whole center and the entire lower 70% of the image are just empty wood table (a cutting board and UI will be drawn on top there).
+Style/medium: high-quality casual mobile game illustration matching Image 1, soft painterly shading, rich but slightly darker so foreground objects stand out
+Lighting/mood: warm soft light, gentle vignette darker toward the edges, cozy breakfast mood
+Composition/framing: top-down view with very slight perspective allowed for props; portrait canvas 2:3 (1024x1536); props stay within the top 25% of the image height
+Constraints: no text, no UI, nothing in the center or bottom; fills the frame edge to edge (opaque)
+Avoid: cutting board, bread, knife, plates in the center, people, hands, text, logo, watermark

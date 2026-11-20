@@ -1,0 +1,11 @@
+Use case: stylized-concept
+Asset type: top-down game sprite for a food-cutting mobile game (top surface of a whole Korean mountain-top white bread loaf, 산형 식빵)
+Input images: Image 1: reference photo of the target bread type (side/three-quarter view). Use it ONLY for bread type, number and shape of domes, crust color and glossy egg-wash sheen. Do NOT copy its camera angle, cooling rack, marble background, or composition.
+Primary request: the same kind of loaf as Image 1, but seen from directly above
+Subject: one whole uncut loaf made of 4 round puffy domes in a row along the long (horizontal) axis, like Image 1. From above, each dome is a rounded bulge; between neighbouring domes there is a soft, slightly paler crease running across the short (vertical) axis. Each dome has its own soft glossy highlight toward the upper-left. The long top and bottom edges follow the domes with a very gentle wave; the overall outline is still a rounded rectangle. Glossy golden-brown egg-washed crust, slightly lighter and less baked inside the creases.
+Style/medium: high-quality casual mobile game illustration, clean stylized 2D, soft painterly shading, subtle realistic bread texture, crisp silhouette, no black outline
+Lighting/mood: soft top light from upper-left, gentle ambient occlusion only inside the creases, warm and appetizing
+Color palette: golden-brown crust around #c97c32 with honey highlights, matching Image 1 but slightly less saturated; pale cream-tan inside the creases
+Composition/framing: strict orthographic top-down view, camera directly above, no perspective, no visible side walls, no visible cut face; canvas landscape 3:2 (1536x1024). IMPORTANT proportion: the loaf is a short chunky block, width only 1.67 times its height (5:3). On the 1536x1024 canvas the loaf spans about 1300 px wide and 780 px tall, centered, with roughly 118 px empty margin left and right and 122 px top and bottom
+Constraints: single isolated object, transparent background with real alpha channel, crisp clean edge, symmetric overall silhouette
+Avoid: cast shadow, drop shadow, halo, cooling rack, marble, cutting board, plate, paper, slices, crumbs, text, logo, watermark, checkerboard pattern, a single long score line along the loaf

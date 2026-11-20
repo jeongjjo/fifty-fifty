@@ -1,0 +1,10 @@
+Use case: stylized-concept
+Asset type: top-down game sprite for a food-cutting mobile game (object top surface)
+Input images: Image 1: style reference only (a tomato top view already used in the game). Match its rendering quality, realism, gloss and lighting. Do NOT copy its subject.
+Primary request: one whole fresh yellow lemon lying on its side, seen from directly above
+Subject: bright yellow lemon with fine dimpled peel pores and a subtle waxy sheen; classic lemon silhouette: oval body with a small pointed tip at the left end and at the right end; long axis exactly horizontal
+Style/medium: high-quality casual mobile game illustration with near-photoreal food rendering, matching the realism of Image 1: glossy, translucent, juicy, soft natural shading, subtle texture, no cartoon outlines, no flat clip-art look
+Lighting/mood: warm soft light from upper-left, soft specular glints on wet surfaces, gentle ambient occlusion; no cast shadow on the ground
+Composition/framing: strict orthographic top-down view, camera directly above, no perspective; lemon centered, long axis horizontal, length about 86% of the canvas width; square canvas
+Constraints: single isolated whole uncut lemon, transparent background with real alpha channel, left-right symmetric silhouette, clean edge, no leaves
+Avoid: cut, slice, knife, leaves, cast shadow, drop shadow, halo, plate, board, water drops, text, logo, watermark, checkerboard pattern

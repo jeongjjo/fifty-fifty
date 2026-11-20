@@ -1,0 +1,8 @@
+# codex:imagegen 실행 로그 (스펙 .imagegen/specs/ 는 프롬프트 재현용으로 커밋)
+.imagegen/logs/
+.DS_Store
+.imagegen/staging/
+dist/
+dist.zip
+# 참고 이미지(사용자가 붙여 넣은 사진·시안): 출처 불명이라 공개 저장소에 안 올림. 로컬에만 보관
+.imagegen/refs/
