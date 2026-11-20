@@ -1,7 +1,8 @@
 # 반띵! (vibe_app)
 
 위에서 내려다본 도마 위 물체를, 칼 위치를 직접 정해 면적 기준 정확히 반으로 자르는 모바일 웹 게임.
-게임오버 없는 무한 모드(시간 때우기/스트레스 해소용).
+도전 모드(목숨 3개·단계별 난이도) + 연습 모드(무제한). 영어 제목/저장소: Fifty-Fifty (`jeongjjo/fifty-fifty`, 공개).
+방향: 웹(Netlify → itch.io)으로 재미 검증 → 스팀 얼리액세스 저가(뱀파이어 서바이버즈 경로). 광고·방치형은 보류. 본편 설계는 `DESIGN.md`.
 
 - 스택: 순수 HTML5 Canvas + JS (빌드/의존성 없음). `index.html` + `game.js`
 - 실행: `python3 -m http.server 8000` → 같은 와이파이 폰에서 `http://<맥IP>:8000`. 특정 음식만: `?food=식빵` (쉼표로 여러 개, 이미지 에셋 적용된 음식만: `?food=img`)
@@ -9,14 +10,36 @@
 - 출시 계획(화면 구성·결제·광고·스토어·서버): `ROADMAP.md`
 - 본편 설계(여행 모드 = 칩×배수 시너지 로그라이크, 칼 예리도·가이드 선 빌드 축, 웹→itch.io→스팀 얼리액세스): `DESIGN.md` (초안, 구현 5단계)
 - Netlify 무료 공개 사이트는 오른쪽 아래에 "Powered by Netlify" 배지를 자동으로 붙임(별도 프레임이라 CSS로 못 옮김, 설정 Project configuration > General > Powered by Netlify badge, 무료면 잠겨 있을 수 있음). `*.netlify.app`에선 `HOST_BOTTOM`(52px)만큼 아래 UI를 올려 슬라이더를 피함. 배지를 끈 경우 `?nobadge=1`.
-- 외부 공유용 배포본: `dist/`(+`dist.zip`) = `index.html` + `game.js` + `game.js`가 실제로 불러오는 `assets/*/game/*`만. 새 에셋 폴더(`assets/foods/game/`처럼)를 추가하면 `dist/assets/`에도 복사해야 함. Netlify Drop에 폴더째 올림. 코드/에셋 바꾸면 다시 만들어야 함(gitignore).
+- 외부 공유용 배포본: `bash tools/build_dist.sh` → `dist/`(+`dist.zip`) = `index.html` + `game.js` + `game.js`가 실제로 불러오는 에셋만(문자열 경로 + `IMG_FOOD` 키에서 자동 수집, 없는 파일이면 실패). Netlify Drop에 폴더째 올림. 코드/에셋 바꾸면 다시 만들어야 함(gitignore).
 - 웹 버전(Artifact): https://claude.ai/artifact/9TkxJytAzRYZMaQuJ2pkPJ — 래퍼 페이지는 스크래치패드, `game.js`는 이 저장소 파일을 그대로 올림
+
+## Git (개인 프로젝트)
+- 원격: `https://github.com/jeongjjo/fifty-fifty` (공개, `main`). **회사 계정·회사 이메일 사용 금지.**
+- clone 후 이 저장소에만: `git config user.name jeongjjo` / `git config user.email 33612045+jeongjjo@users.noreply.github.com` (GitHub noreply). 전역 gitconfig가 회사 계정인 컴퓨터라 local 설정이 필수.
+- gh에 회사 계정도 로그인돼 있으면 push 전 `gh auth switch -h github.com -u jeongjjo` (+ `gh auth setup-git`).
+- 공개 저장소라 출처 불명 참고 이미지(`.imagegen/refs/`)는 gitignore. 필요하면 컴퓨터 간 직접 복사.
+
+## 새 컴퓨터 세팅
+1. Claude Code 설치·로그인. 전역 규칙(`~/.claude/CLAUDE.md`: 반말·CHANGELOG·Codex 커맨드 목록)은 저장소에 없으니 필요하면 복사. Claude 메모리(`~/.claude/projects/...`)도 기기별이라 따라오지 않음 → 중요한 규칙은 이 파일에 둔다.
+2. Codex CLI 설치 후 `codex login` (**ChatGPT 계정**, API 키 불필요). Claude Code `/plugin`에서 openai-codex 플러그인 설치(`/codex:review` 등, 기기별).
+3. Node.js(테스트·이미지 검증), python3(임시 서버·도구), 브라우저(Edge/Chrome, 헤드리스 캡처). macOS 전제: `check_image.mjs`의 비PNG 크기 확인이 `sips` 사용, `run.sh`는 bash 3.2 호환. Windows면 WSL 권장.
+4. clone → 위 Git 설정 → 확인:
+   - `node --check game.js && node tests/score.test.mjs && node tests/cut.test.mjs 식빵 --tex`
+   - `bash ".claude/skills/codex:imagegen/scripts/run.sh" --check --probe` (이미지 생성 연동, 생성 안 함)
+   - `bash tools/shot.sh title 'U(30);'` → `.shots/title.png`
+
+## 도구 (`tools/`)
+- `node tools/food_outline.mjs <원본 top.png> [--size 2] [--tol 0.004]`: 윗면 알파 → 판정 외곽선 + 이미지 자리. 출력 한 줄을 `IMG_FOOD`에 붙임(IoU 0.98 미만이면 경고: 오목한 모양은 레이 방식으로 못 땀).
+- `bash tools/shot.sh <이름> '<JS>' [폭,높이] [배율]`: 헤드리스로 게임 한 장 캡처 → `.shots/`. JS에서 `U(n)`(시뮬), `R(n)`(실제 루프: 캠·슬로모션 반영), `aimPerfect()` 사용 가능. 서버는 임시 포트로 스스로 띄움.
+- `bash tools/gif.sh [음식]`: 퍼펙트 캠 GIF(24fps, 소리 없음) → `.shots/`. Pillow는 `tools/.venv`에 자동 설치.
+- `bash tools/build_dist.sh`: 배포본.
+- 출력물 `.shots/`, `tools/.venv/`는 gitignore.
 
 ## 이미지 에셋
 - `/codex:imagegen` 스킬(`.claude/skills/codex:imagegen/`)로 Codex 내장 image_gen 호출 → `assets/` 저장 + 검증. 규칙은 그 안의 `style-guide.md`.
 - 실행 로그 `.imagegen/logs/`(gitignore), 스펙 `.imagegen/specs/`(커밋).
 - 게임에서 쓰는 건 경량본 `assets/<food>/game/` (원본은 생성 결과 보관용). `TEX`/`loadTex`/`texReady`/`texPattern`: 로드 실패·미완료면 기존 도형/단색으로 대체.
-- 이미지 음식(오렌지·토마토·수박·레몬): `IMG_FOOD[name]` = 윗면 알파에서 뽑은 판정 외곽선(지름 2) + 이미지 자리 `rect`. `imgParts`가 윗면 이미지가 준비됐으면 그 외곽선 1개, 아니면 기존 도형 parts를 돌려줌(판마다 `spawnFood`가 호출 → 늦게 로드돼도 다음 판부터 적용). 윗면 `TOP.imgTop`(반전 판에선 이미지 되돌림), 단면 `SEC.imgSec`(단위 원 -1~1에 `<name>_section.jpg`, 없으면 `fb` 패턴). 단면 이미지는 자체 명암이 있어 넘어진 면 그라데이션을 약하게. 단면은 실사풍(토마토 단면)을 `--ref`로 넣어 생성해야 톤이 맞음(오렌지 v1은 굵은 흰 선 클립아트풍이라 교체). 새 원형 과일은 `IMG_FOOD`에 한 줄 + 음식 정의 `pat`/`img`/`fb`만 바꾸면 됨. 외곽선 추출: 스크래치 `outline_food.mjs <top.png> <out.json> 0.004 2` (결과 `assets/foods/<name>_top.outline.json`).
+- 이미지 음식(오렌지·토마토·수박·레몬): `IMG_FOOD[name]` = 윗면 알파에서 뽑은 판정 외곽선(지름 2) + 이미지 자리 `rect`. `imgParts`가 윗면 이미지가 준비됐으면 그 외곽선 1개, 아니면 기존 도형 parts를 돌려줌(판마다 `spawnFood`가 호출 → 늦게 로드돼도 다음 판부터 적용). 윗면 `TOP.imgTop`(반전 판에선 이미지 되돌림), 단면 `SEC.imgSec`(단위 원 -1~1에 `<name>_section.jpg`, 없으면 `fb` 패턴). 단면 이미지는 자체 명암이 있어 넘어진 면 그라데이션을 약하게. 단면은 실사풍(토마토 단면)을 `--ref`로 넣어 생성해야 톤이 맞음(오렌지 v1은 굵은 흰 선 클립아트풍이라 교체). 새 원형 과일은 `IMG_FOOD`에 한 줄 + 음식 정의 `pat`/`img`/`fb`만 바꾸면 됨. 외곽선 추출: `node tools/food_outline.mjs assets/foods/<name>_top.png` (결과 `assets/foods/<name>_top.outline.json`, 표준출력 = `IMG_FOOD` 한 줄).
 - 식빵 = 슬라이스 한 장: `SLICE_OUTLINE` = `bread_slice_top.png` 알파에서 뽑은 판정 폴리곤 → 이미지와 판정 모양 일치. 윗면은 `TOP.sliceTop`이 패턴 좌표계에 이미지를 그려 폴리곤으로 clip하니 잘린 조각도 원래 텍스처 좌표 유지. 얇아서 단면 띠 없음(`sec.band: false`).
 - 화면 스타일(시안 `.imagegen/refs/style_mockup_toast.png`): 배경 `assets/bg/game/table.jpg`(cover, 위 기준), 입체 도마(코드: 옆면 두께 `T`), HUD 알약(`pill`), 둥근 글꼴 `FONT_FUN`(Google Fonts 'Jua', index.html), 결과 배지 `drawBadge`(등급별 `pal`/`line`/`burst`), 효과선 `drawPop`. 세로 배치: 점수·콤보 → 비율 바(y=safeTop+118S) → 도마(y0=safeTop+146S, 배지는 y0+46S 고정, 음식 중심 bh×0.52) → 각도 슬라이더.
 
@@ -52,7 +75,7 @@
 - image_gen은 "5:3"이라고 해도 둥근 직사각형을 길게(2.3:1) 뽑는 경향 → "짧고 뭉툭한 덩어리" + 캔버스 px 단위 목표 크기를 명시하면 1.93:1까지 개선. 남은 차이는 bbox→폴리곤 bbox로 늘려 맞춤.
 - 생성 이미지의 투명 픽셀 RGB에는 주황 glow가 남아 있음(알파 0이라 안 보임). 미리보기 툴이 알파를 무시하면 배경이 있는 것처럼 보이니 `check_image.mjs` 수치로 판단.
 - 식빵 슬라이스 이미지는 폴리곤이 좌우 반전돼도 반전하지 않는다(하이라이트가 항상 왼쪽 위 = 게임 조명). 패턴 좌표계 자체가 `scale(k·flip, k)`로 반전돼 있으니 `TOP.sliceTop(c, p)`에서 `p.flip < 0`이면 `scale(-1,1)`로 되돌려 그려야 함(안 하면 반전 판에서 하이라이트가 오른쪽으로 감). 외곽선 좌우대칭 IoU 0.989라 가능. 비대칭 이미지 음식을 추가하면 이 방식은 못 씀.
-- 헤드리스 Edge/Chrome `--screenshot`은 캔버스가 비어 찍힘 → `cv.toDataURL()`을 DOM에 넣고 `--dump-dom`으로 꺼내야 함. 게임 루프는 `requestAnimationFrame`을 먼저 막고 `update(1/60)`을 직접 돌려 시점 고정.
+- 헤드리스 Edge/Chrome `--screenshot`은 캔버스가 비어 찍힘 → `cv.toDataURL()`을 DOM에 넣고 `--dump-dom`으로 꺼내야 함. 게임 루프는 `requestAnimationFrame`을 먼저 막고 `update(1/60)`을 직접 돌려 시점 고정(`tools/lib/headless.sh`가 이 방식). 데이터 URL은 수 MB라 명령 인자로 넘기면 ARG_MAX에 걸림 → 파일로. `flash`(번쩍임)는 `frame()`에서만 줄어서 `U()`만 돌리면 화면이 밝게 남음 → 캡처 땐 `flash = null`.
 - 웹 Artifact 버전은 `game.js`만 올리므로 이미지가 없어 식빵이 기본 도형으로 나온다(대체 경로). 이미지까지 보이려면 `assets/*/game/*`도 같은 경로로 함께 올려야 함.
 - 오목한 도형(산형 식빵 봉우리)을 Sutherland–Hodgman으로 자르면 결과 다각형은 칼선 위 0면적 다리로 이어진 한 덩어리가 된다. 단면을 현 전체(첫 교차~끝 교차)로 그리면 봉우리 사이 빈 공간에 속살이 칠해짐 → 교차 구간별로 만들어야 함. `tests/cut.test.mjs`의 '긴 변 평행 얕게' 케이스가 이 회귀를 잡는다.
 - `run.sh`의 무단 변경 감지는 git 상태 라벨이 아니라 파일 내용 해시(`snapshot`)로 비교한다. 파일 목록은 `git ls-files -z`로 받아야 함: 기본 출력은 한글 등 비ASCII 경로를 `"\355..."`로 인용해 그 이름으로는 파일을 못 찾아 MISSING만 찍히고 변경을 놓침.

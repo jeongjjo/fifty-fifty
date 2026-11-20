@@ -115,7 +115,13 @@
 - **Codex 이미지 생성 연동 스킬 `/codex:imagegen` 추가**
   게임 에셋(음식 윗면/절단면 등)을 만들 수단이 없어서, Codex CLI의 내장 `image_gen.imagegen`(ChatGPT 로그인, API 키 불필요)을 `codex exec`로 비대화형 호출하는 프로젝트 스킬을 만들었다(`.claude/skills/codex:imagegen/`). `run.sh`가 workspace-write 샌드박스로 실행 → `~/.codex/generated_images`의 결과를 `assets/`로 복사시키고 → `check_image.mjs`(의존성 없는 PNG 디코더)로 크기·알파·테두리 투명도·`contentBBox`를 검증, assets 밖 파일 변경도 감지. 화풍/시점 통일 규칙은 `style-guide.md`. 이미지 생성 없이 `run.sh --check --probe`로 Codex의 도구 인식까지 확인함.
 
+### 인프라
+
+- **다른 컴퓨터에서 이어서 작업할 수 있게 도구·세팅 정리**
+  판정 외곽선 추출·화면 캡처·GIF 스크립트가 세션 임시 폴더에만 있어 재부팅이나 다른 컴퓨터에서 사라지고, 배포본은 손으로 복사해 만들었음 → `tools/`(`food_outline.mjs`, `shot.sh`, `gif.sh`, `build_dist.sh`, 공용 `lib/headless.sh`)로 옮기고 저장소 경로·브라우저·임시 서버를 스스로 잡게 함. `food_outline.mjs`는 기존 4개 과일 데이터와 값이 같음을 확인, `build_dist.sh`는 기존 dist와 파일 구성이 같음을 확인. CLAUDE.md에 새 컴퓨터 세팅 순서·Git 개인 계정 규칙·출시 방향을 추가(Claude 메모리는 기기별이라).
+
 ### 관련 커밋
+- `[chore] 새 컴퓨터 세팅 문서화 + 작업 도구 tools/로 이전`
 - `[feat] 반띵 고도화: 이미지 에셋·도전 모드·점수 개편·퍼펙트 캠·Codex 이미지 생성 스킬`
 
 
