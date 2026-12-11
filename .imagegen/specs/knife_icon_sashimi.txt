@@ -1,0 +1,9 @@
+Use case: stylized-concept
+Asset type: shop icon for a kitchen knife in a casual food-cutting mobile game (item card)
+Primary request: a long slender Japanese sashimi knife (yanagiba)
+Subject: one knife lying horizontally, blade pointing RIGHT, handle on the LEFT, cutting edge at the bottom, seen from the side (flat side of the blade facing the camera). Very long narrow single-edge blade with a fine polished mirror finish and a subtle wavy hamon line near the edge, octagonal light magnolia wood handle with a black buffalo-horn collar.
+Style/medium: clean stylized 2D game illustration, soft painterly shading, subtle texture, crisp silhouette, no outline or very thin darker outline of the same hue
+Lighting/mood: soft top light, light source upper-left, gentle ambient occlusion only inside the object; no cast shadow on the ground
+Composition/framing: straight side view, no perspective tilt; knife centered, spanning about 88% of the canvas width; landscape canvas 1536x1024; lots of empty transparent space above and below
+Constraints: single isolated object, transparent background with real alpha channel, ~6% padding on every side, no text, no logo, no watermark, no cutting board, no food, no hands, no props
+Avoid: cast shadow, drop shadow, glow outside the object, checkerboard pattern, engraved text, brand marks

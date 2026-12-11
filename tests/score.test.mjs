@@ -17,7 +17,7 @@ function load(stored) {
     },
     set(t, k, v) { t[k] = v; return true; },
   });
-  const el = { getContext: () => ctx, style: {}, addEventListener() {}, width: 0, height: 0, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  const el = { getContext: () => ctx, style: {}, addEventListener(type, fn) { (sb.__on['cv:' + type] ||= []).push(fn); }, width: 0, height: 0, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
   const store = { banddeng_v2: stored };
   const sb = {
     console: { log() {}, warn() {}, error: console.error },
@@ -239,6 +239,127 @@ eq('자르기 시작하면 슬라이더/비틀기 제스처 종료', pc.run(`(()
 eq('내리는 중 칼 그림은 확정된 칼선', pc.run(`(() => { startGame('practice'); aimAt(1); chop(); const phi0 = knife.cut.phi; knife.phi = phi0 + 0.5;
   const seen = []; const orig = drawKnifeAt; drawKnifeAt = (F, ...a) => { seen.push(F.phi); return orig(F, ...a); };
   try { draw(); } finally { drawKnifeAt = orig; } knife.phi = phi0; return seen.length > 0 && seen.every(p => p === phi0); })()`), true);
+
+
+// ===== 동전 · 피버 =====
+eq('cutCoins PERFECT 0.2 + 남은 5초', run('cutCoins(0, 0.2, false, 5, false)'), 125);
+eq('cutCoins GREAT 0.8 + 3.2초 → 30+16', run('cutCoins(1, 0.8, false, 3.2, false)'), 46);
+eq('cutCoins GOOD 2 (시간 보너스 없음)', run('cutCoins(2, 2, false, 9, false)'), 10);
+eq('cutCoins 아쉽다/빗나감 = 0', run('[cutCoins(3, 4, false, 9, true), cutCoins(-1, 9, false, 9, true)]'), [0, 0]);
+eq('cutCoins 50.00 + 피버 ×2', run('cutCoins(0, 0.03, true, 2, true)'), 620);
+eq('동전 저장: 정상값 유지 / 깨진 값 0', [load(JSON.stringify({ v: 3, coins: 123 })).run('game.stats.coins'), load(JSON.stringify({ v: 3, coins: -5 })).run('game.stats.coins'), load(JSON.stringify({ v: 3, coins: 'x' })).run('game.stats.coins'), load(JSON.stringify({ v: 2, coins: 50 })).run('game.stats.coins')], [123, 0, 0, 50]);
+
+const co = load(JSON.stringify({ v: 3, coins: 1000 }));
+co.run(`
+  globalThis.play = want => {
+    if (game.state === 'result') advance();
+    for (let i = 0; i < 60 && game.state !== 'aim'; i++) update(1 / 60, 1 / 60);
+    let bd = 0, be = 1e9;
+    for (let d = -knife.dMax; d <= knife.dMax; d += 0.02) { const cb = cutBody(food, knifeFrame(d, knife.phi)); if (!cb) continue;
+      const e = Math.abs(targetDiff(cb.aL / (cb.aL + cb.aR) * 100, game.target).diff - want); if (e < be) { be = e; bd = d; } }
+    knife.d = bd; const c0 = game.stats.coins, timer = game.timer; chop();
+    for (let i = 0; i < 400 && game.state !== 'result'; i++) { const r = 1 / 60; update(r * timeScale(r), r); }
+    for (let i = 0; i < 90; i++) { update(1 / 60, 1 / 60); draw(); }
+    const badge = texts.find(t => t.grade), diff = targetDiff(result.leftPct, game.target).diff;
+    return { got: game.stats.coins - c0, badge: badge.coins || 0, fever: !!badge.coinFever, timer, diff, banners: result.banners.map(b => b.icon) };
+  };
+  startGame('challenge');
+`);
+eq('PERFECT(0.2) → 100 + 남은 시간×5, 배지·저장 일치', co.run(`(r => [r.got === 100 + Math.round(r.timer * 5), r.badge === r.got, JSON.parse(localStorage.getItem('banddeng_v2')).coins === game.stats.coins])(play(0.2))`), [true, true, true]);
+eq('GOOD(2) → 10', co.run('play(2).got'), 10);
+eq('아쉽다(4) → 0, 배지에 동전 없음', co.run('(r => [r.got, r.badge])(play(4))'), [0, 0]);
+eq('50.00 컷 → +200 보너스', co.run('(r => r.diff <= CAM_FULL ? r.got === 300 + Math.round(r.timer * 5) : "diff " + r.diff)(play(0))'), true);
+eq('콤보 9 도달 = 피버 시작 배너 + 동전 ×2', co.run(`(() => { game.combo = 8; const r = play(0.6); return [inFever(), r.fever, r.got === 2 * (30 + Math.round(r.timer * 5)), r.banners.includes('🔥')]; })()`), [true, true, true, true]);
+eq('피버 중 칼 불씨', co.run(`(() => { advance(); sparks = []; for (let i = 0; i < 60 && game.state !== 'aim'; i++) update(1 / 60, 1 / 60); update(1 / 60, 1 / 60); draw(); return [feverShown(), sparks.length > 0]; })()`), [true, true]);
+eq('콤보 끊기면 피버 끝 배너', co.run(`(r => [inFever(), r.fever, r.banners.includes('💨')])(play(2))`), [false, false, true]);
+eq('run.coins = 이번 게임에서 번 합', co.run('game.run.coins === game.stats.coins - 1000'), true);
+eq('게임 오버 정산: 점수 1% 추가 + 카운트업 끝나면 보유와 일치', co.run(`(() => { const before = game.stats.coins; game.lives = 0; advance(); const o = game.over;
+  for (let i = 0; i < 150; i++) { update(1 / 60, 1 / 60); draw(); }
+  return [o.coins.bonus === Math.round(game.score * 0.01), game.stats.coins === before + o.coins.bonus, o.coins.bank === game.stats.coins, o.coins.total === game.run.coins + o.coins.bonus, o.tickN]; })()`), [true, true, true, true, 12]);
+eq('게임 오버 버튼이 정산 줄 아래 + 화면 안', co.run('(() => { const b = overBtns(); return [b.again.y > H * 0.24 + (146 + 5 * 26 + 14) * S, b.practice.y + b.practice.h < H]; })()'), [true, true]);
+eq('새 게임은 피버·이번 동전 초기화', co.run(`startGame('challenge'); [inFever(), game.run.coins]`), [false, 0]);
+const cp = load(JSON.stringify({ v: 3, coins: 7 }));
+eq('연습 모드는 동전 없음 (피버 연출은 있음)', cp.run(`(() => { startGame('practice'); for (let i = 0; i < 60 && game.state !== 'aim'; i++) update(1/60, 1/60);
+  game.combo = 8; knife.d = 0; let bd = 0, be = 1e9; for (let d = -knife.dMax; d <= knife.dMax; d += 0.02) { const cb = cutBody(food, knifeFrame(d, knife.phi)); if (!cb) continue; const e = Math.abs(cb.aL / (cb.aL + cb.aR) * 100 - 50.5); if (e < be) { be = e; bd = d; } }
+  knife.d = bd; chop(); for (let i = 0; i < 300 && game.state !== 'result'; i++) update(1/60, 1/60); for (let i = 0; i < 60; i++) { update(1/60, 1/60); draw(); }
+  return [game.stats.coins, inFever(), result.banners.find(b => b.icon === '🔥').sub]; })()`), [7, true, '콤보가 끊길 때까지']);
+eq('타이틀 그리기 (보유 동전)', cp.run(`toTitle(); draw(); game.state`), 'title');
+
+
+// ===== 칼 상점 =====
+const kn = load(JSON.stringify({ v: 3, coins: 600 }));
+kn.run('globalThis.key = (code, repeat) => __on.keydown.forEach(f => f({ code, repeat: !!repeat, shiftKey: false, preventDefault() {} }));');
+eq('기본 보유 = 기본 식칼 장착', kn.run('[game.stats.knives, game.stats.knife, livesMax(), comboCap(), perfectMax(), scoreMul(), coinMul()]'), [['basic'], 'basic', 3, 3, 0.3, 1, 1]);
+eq('저장값 정리: 모르는 칼 제거·중복 제거·미보유 장착 해제', load(JSON.stringify({ v: 3, knives: ['gold', 'zzz', 'gold'], knife: 'sashimi' })).run('[game.stats.knives, game.stats.knife]'), [['basic', 'gold'], 'basic']);
+eq('보유 칼 장착 유지', load(JSON.stringify({ v: 3, knives: ['gold'], knife: 'gold' })).run('[game.stats.knife, livesMax()]'), ['gold', 2]);
+eq('상점 열기 → 동전 부족한 칼 탭 = 안 삼 + 안내', kn.run('toTitle(); openShop(); shopAct(2); [game.state, game.stats.coins, game.stats.knives.length, game.shop.msg.bad]'), ['shop', 600, 1, true]);
+eq('살 수 있는 칼 첫 탭 = 확인만', kn.run('shopAct(1); [game.shop.confirm, game.stats.coins]'), [1, 600]);
+eq('두 번째 탭 = 구매 + 장착 + 저장', kn.run('shopAct(1); const sv = JSON.parse(localStorage.getItem("banddeng_v2")); [game.stats.coins, game.stats.knife, sv.knives, sv.coins]'), [100, 'cleaver', ['basic', 'cleaver'], 100]);
+eq('보유 칼 탭 = 바로 장착(무료)', kn.run('shopAct(0); [game.stats.knife, game.stats.coins]'), ['basic', 100]);
+eq('키보드: ↓로 선택 → Enter 장착 → Esc 타이틀', kn.run('key("ArrowDown"); game.shop.sel = 0; key("ArrowDown"); key("Enter"); const k = game.stats.knife; key("Escape"); [k, game.state]'), ['cleaver', 'title']);
+eq('타이틀 ↓↓ → 상점 선택, Enter → 상점', kn.run('game.sel = 0; key("ArrowDown"); key("ArrowDown"); key("Enter"); [game.state]'), ['shop']);
+eq('상점 그리기 (이미지 없으면 코드 아이콘)', kn.run('for (let i = 0; i < 30; i++) { update(1/60, 1/60); draw(); } closeShop(); draw(); game.state'), 'title');
+eq('중식도: 제한시간 +3초 + 점수 ×0.85', kn.run(`(() => { startGame('challenge'); const t = game.timer;
+  for (let i = 0; i < 60 && game.state !== 'aim'; i++) update(1/60, 1/60); knife.d = 0; chop(); for (let i = 0; i < 300 && game.state !== 'result'; i++) update(1/60, 1/60);
+  const diff = targetDiff(result.leftPct, game.target).diff; return [t, diff > 5 || game.score === Math.round(cutScore(diff) * comboMult(game.combo) * 0.85)]; })()`), [13, true]);
+eq('게임 오버 → 상점 → 뒤로 = 게임 오버 화면', kn.run('game.lives = 0; gameOver(); update(1, 1); openShop(); closeShop(); game.state'), 'over');
+const ss = load(JSON.stringify({ v: 3, knives: ['sashimi'], knife: 'sashimi' }));
+eq('사시미칼: 0.35 = PERFECT, 콤보 상한 2.5, 피버는 ×2.5에서', ss.run('[gradeFor(0.35).name, gradeFor(0.45).name, comboMult(30), (game.combo = 7, inFever()), (game.combo = 6, inFever())]'), ['PERFECT!', 'GREAT!', 2.5, true, false]);
+eq('사시미칼 nearMiss 기준도 0.4', ss.run('(r => r && [r.grade.name, +r.gap.toFixed(2)])(nearMiss(0.45))'), ['PERFECT!', 0.05]);
+const gd = load(JSON.stringify({ v: 3, knives: ['gold'], knife: 'gold', coins: 0 }));
+eq('황금칼: 목숨 2 + 동전 ×1.5 + PERFECT로 3 안 넘음', gd.run(`(() => { startGame('challenge'); const l0 = game.lives;
+  for (let i = 0; i < 60 && game.state !== 'aim'; i++) update(1/60, 1/60);
+  let bd = 0, be = 1e9; for (let d = -knife.dMax; d <= knife.dMax; d += 0.02) { const cb = cutBody(food, knifeFrame(d, knife.phi)); if (!cb) continue; const e = Math.abs(Math.abs(cb.aL / (cb.aL + cb.aR) * 100 - 50) - 0.2); if (e < be) { be = e; bd = d; } }
+  knife.d = bd; const timer = game.timer; chop(); for (let i = 0; i < 400 && game.state !== 'result'; i++) { const r = 1/60; update(r * timeScale(r), r); }
+  return [l0, game.lives, game.stats.coins === Math.round((100 + Math.round(timer * 5)) * 1.5)]; })()`), [2, 2, true]);
+eq('황금칼 최고 점수엔 칼 기록', gd.run('game.stats.bestKnife'), 'gold');
+eq('황금칼 하트 2개만 그림', gd.run(`(() => { let n = 0; const o = heart; heart = (...a) => { n++; return o(...a); }; try { drawLivesOrMenu(100); } finally { heart = o; } return n; })()`), 2);
+eq('칼 색 입히기 캐시 (그리기 오류 없음)', gd.run(`(() => { TEX.knife = { complete: true, naturalWidth: 96, naturalHeight: 1488, width: 96 }; draw(); return !!knifeSkinCv.gold; })()`), true);
+
+// 리뷰 회귀: 게임 오버 → 상점에서 구매 → 돌아오면 '보유'는 실제 잔액
+const ob = load(JSON.stringify({ v: 3, coins: 600 }));
+eq('게임 오버 후 상점 구매 → 보유 표시 = 실제 잔액', ob.run(`(() => { startGame('challenge'); game.lives = 0; gameOver(); update(3, 3);
+  openShop(); shopAct(1); shopAct(1); closeShop();
+  const seen = []; const o = coinText; coinText = (str, ...a) => { seen.push(str); return o(str, ...a); }; try { drawOver(); } finally { coinText = o; }
+  return [game.stats.coins, seen]; })()`), [100, ['100']]);
+// 리뷰 회귀: 설명이 버튼 영역을 넘으면 글자를 줄여 버튼 앞에서 끝남 (넓은 대체 글꼴 흉내: 글자당 9px)
+eq('상점 설명이 버튼과 안 겹침', ob.run(`(() => { openShop(); const fonts = []; let cur = '';
+  const mt = ctx.measureText; ctx.measureText = str => ({ width: str.length * 9 * parseFloat(cur) / 12.5 });
+  const of = funText; funText = (str, x, y, size, ...a) => { fonts.push([str, x, size]); return of(str, x, y, size, ...a); };
+  const desc = Object.getOwnPropertyDescriptor(ctx, 'font'); Object.defineProperty(ctx, 'font', { set(v) { cur = v; }, get() { return cur; }, configurable: true });
+  try { drawShop(); } finally { funText = of; ctx.measureText = mt; delete ctx.font; }
+  const L = shopLayout(), bx = L.cards[0].w - 78 * S - 12 * S;
+  const pros = fonts.find(f => f[0].includes('PERFECT'));
+  return pros[1] + pros[0].length * 9 * pros[2] / 12.5 <= bx - 8 * S + 0.01; })()`), true);
+
+// 리뷰 회귀: 정산 카운트업 전에 상점에서 사고 돌아와도 보유가 음수/틀린 값으로 안 보임
+const os = load(JSON.stringify({ v: 3, coins: 0 }));
+eq('정산 전 상점 구매 → 보유 = 실제 잔액', os.run(`(() => { startGame('challenge'); game.run.coins = 500; game.lives = 0; gameOver(); update(0.65, 0.65);
+  openShop(); shopAct(1); shopAct(1); closeShop();
+  const seen = []; const o = coinText; coinText = (str, ...a) => { seen.push(str); return o(str, ...a); }; try { drawOver(); } finally { coinText = o; }
+  return [game.stats.coins, seen]; })()`), [0, ['0']]);
+os.run('globalThis.key = (code, repeat) => __on.keydown.forEach(f => f({ code, repeat: !!repeat, shiftKey: false, preventDefault() {} }));');
+eq('S 꾹 누름: 닫은 뒤 반복으로 다시 안 열림', os.run('toTitle(); key("KeyS"); const a = game.state; key("KeyS", true); const b = game.state; key("KeyS"); key("KeyS", true); [a, b, game.state]'), ['shop', 'shop', 'title']);
+
+// 리뷰 회귀(3차): 다른 탭에서 산 칼·동전이 이 탭의 저장으로 사라지지 않음
+const tb = load(JSON.stringify({ v: 3, coins: 600 }));
+eq('다른 탭 구매 → storage 이벤트로 받아 둠 → 이 탭 음소거 저장해도 유지', tb.run(`(() => {
+  localStorage.setItem('banddeng_v2', JSON.stringify({ v: 3, coins: 100, knives: ['basic', 'cleaver'], knife: 'cleaver' }));
+  (__on.storage || []).forEach(f => f({ key: 'banddeng_v2' }));
+  game.muted = game.stats.muted = true; saveStats();
+  const sv = JSON.parse(localStorage.getItem('banddeng_v2')); return [sv.coins, sv.knives, sv.muted, game.stats.knife]; })()`), [100, ['basic', 'cleaver'], true, 'cleaver']);
+eq('이벤트 전에 저장이 겹쳐도 산 칼은 합쳐서 유지', tb.run(`(() => {
+  localStorage.setItem('banddeng_v2', JSON.stringify({ v: 3, coins: 0, knives: ['basic', 'cleaver', 'gold'], knife: 'gold' }));
+  saveStats(); return JSON.parse(localStorage.getItem('banddeng_v2')).knives; })()`), ['basic', 'cleaver', 'gold']);
+// 리뷰 회귀(3차): 상점은 뗄 때 실행 → 누른 채 카드 밖으로 끌면 취소
+const tp = load(JSON.stringify({ v: 3, coins: 600 }));
+tp.run(`globalThis.tap = (x, y, x2 = x, y2 = y) => { const ev = (type, cx, cy) => ({ type, pointerId: 1, clientX: cx, clientY: cy, preventDefault() {} });
+  __on['cv:pointerdown'].forEach(f => f(ev('pointerdown', x, y))); __on['cv:pointerup'].forEach(f => f(ev('pointerup', x2, y2))); };
+  toTitle(); openShop();`);
+eq('구매? 상태에서 누른 채 밖으로 끌면 안 삼', tp.run(`(() => { const c = shopLayout().cards[1]; tap(c.x + 20, c.y + 20); const cf = game.shop.confirm;
+  tap(c.x + 20, c.y + 20, c.x + 20, c.y + c.h + 60); return [cf, game.stats.coins, game.stats.knives.length]; })()`), [1, 600, 1]);
+eq('같은 카드에서 누르고 떼면 구매', tp.run(`(() => { const c = shopLayout().cards[1]; tap(c.x + 20, c.y + 20); return [game.stats.coins, game.stats.knife]; })()`), [100, 'cleaver']);
+eq('뒤로 버튼도 뗄 때', tp.run(`(() => { const b = shopLayout().back; tap(b.x + 10, b.y + 10); return game.state; })()`), 'title');
 
 console.log(fails ? `\n${fails} FAIL` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

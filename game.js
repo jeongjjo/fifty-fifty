@@ -13,7 +13,7 @@ const FONT_FUN = "'Jua', " + FONT;
 // 캔버스만 쓰면 웹폰트 다운로드가 늦게 시작됨 → 미리 요청(비동기, 실패해도 무시). 받기 전 프레임은 시스템 글꼴
 // index.html의 글꼴 시트는 비동기(media=print→all)라 @font-face 등록이 늦을 수 있어 받아질 때까지 1초 간격 재시도(최대 15회).
 // Jua는 한글이라 unicode-range 조각 수십 개로 나뉨 → 텍스트 없이 load/check하면 공백 조각만 봄. 게임에 쓰는 글자로 요청.
-const FUN_GLYPHS = '0123456789.,:%+° PERFECTGOD!빗나감아쉽다최고점수콤보각도탭해서다음식빵반띵위에보고정확히으로';
+const FUN_GLYPHS = '0123456789.,:%+°× PERFECTGOD!빗나감아쉽다최고점수콤보각도탭해서다음식빵반띵위에보고정확히으로동전피버끝보유너스끊김때까지칼상장착중구매기본식도사시미황금뒤로필요해번더누르면균형잡힌제한간판정개목숨＋－→';
 // 주의: fonts.check()는 그 이름의 @font-face가 아직 등록 안 됐어도 true(대체 글꼴로 그릴 수 있음)를 준다 → 등록 여부를 먼저 본다.
 (function preloadFunFont(n) {
   try {
@@ -628,15 +628,55 @@ const GRADES = [
 // 0→1000, 0.1→960, 0.3→884, 1→640, 2.5→250, 5→0 (5%p 넘으면 빗나감 0점)
 const SCORE_MAX = 1000, SCORE_CUTOFF = 5, COMBO_MAX = 3;
 function cutScore(diff) { const r = Math.max(0, 1 - diff / SCORE_CUTOFF); return Math.round(SCORE_MAX * r * r); }
-const comboMult = c => Math.min(COMBO_MAX, 1 + 0.25 * Math.max(0, c - 1)); // GREAT 이상 연속 n번째 = 1+0.25(n-1), 최대 ×3
+const comboMult = c => Math.min(comboCap(), 1 + 0.25 * Math.max(0, c - 1)); // GREAT 이상 연속 n번째 = 1+0.25(n-1), 최대 ×3(칼에 따라 다름)
 // 바로 위 등급 경계까지 남은 오차가 작으면 { grade, gap } → "PERFECT까지 0.08%p" 연출
 function nearMiss(diff) {
-  const i = GRADES.findIndex(gr => diff <= gr.max);
+  const g = gradeFor(diff), i = g ? GRADES.indexOf(g) : GRADES.length;
   if (i === 0) return null;
-  const better = GRADES[(i < 0 ? GRADES.length : i) - 1], gap = diff - better.max;
-  return gap <= Math.max(0.15, better.max * 0.2) ? { grade: better, gap: Math.max(0.01, gap) } : null;
+  const better = GRADES[i - 1], bm = gradeMax(i - 1), gap = diff - bm;
+  return gap <= Math.max(0.15, bm * 0.2) ? { grade: better, gap: Math.max(0.01, gap) } : null;
 }
 const STATS_V = 3; // 저장 데이터 버전 (loadStats 마이그레이션)
+// 동전(🪙): 게임 밖에서 계속 쌓이는 재화(스킨 구매용). DESIGN.md 여행 모드의 런 안 '코인'과는 별개.
+// 도전 모드에서만 번다(연습은 시간·목숨이 없어 퍼펙트만 천천히 노려 쌓을 수 있음). 자를 때마다 바로 stats.coins에 더해 저장 → 중간에 닫아도 안 잃음.
+// 판당 = 등급(PERFECT/GREAT/GOOD) + 정확히 50.00(퍼펙트 캠 판) 보너스 + GREAT 이상이면 남은 시간 1초당 perSec, 피버면 전부 ×fever. 게임 오버 때 점수 × scoreRate 추가.
+const COIN = { grade: [100, 30, 10], flawless: 200, perSec: 5, scoreRate: 0.01, fever: 2 };
+// 피버 = 콤보 배수가 최대(×3)인 동안. 판정·시간은 그대로 두고 연출 + 동전 배수만 (정밀 게임의 긴장감 유지)
+const inFever = () => comboMult(game.combo) >= comboCap();
+const feverShown = () => inFever() && ['drop', 'aim', 'chop', 'result'].includes(game.state);
+function cutCoins(gi, diff, flawless, timeLeft, fever) {
+  if (gi < 0 || gi >= COIN.grade.length) return 0; // 아쉽다·빗나감 = 0
+  const c = COIN.grade[gi] + (flawless ? COIN.flawless : 0) + (diff <= 1 ? Math.round(Math.max(0, timeLeft) * COIN.perSec) : 0);
+  return fever ? c * COIN.fever : c;
+}
+// ===== 칼 (상점, 동전으로 구매) =====
+// 장점 하나 + 대가 하나(사이드그레이드): 그냥 센 칼이면 최고 점수 비교가 무의미해지고 실력 게임이 돈 모으기가 됨.
+// fx: time=판당 제한시간 +초, score=점수 배수, perfect=PERFECT 판정 상한(%p), comboMax=콤보 배수 상한, coin=동전 배수, lives=도전 목숨
+// look: 게임 칼(위에서 본 세운 칼) 색 입히기 — blade/handle=덧칠 색, bw=날(등) 폭 배수. icon=상점 카드 이미지(없으면 코드로 그린 옆모습)
+// 효과는 두 모드 다 적용(시간·목숨·동전은 원래 도전 모드에서만 의미). 칼은 판 사이(타이틀·상점)에서만 바뀜.
+const KNIVES = [
+  { id: 'basic', name: '기본 식칼', price: 0, pros: '균형 잡힌 기본 칼', cons: '', fx: {}, look: null,
+    icon: 'assets/knife/game/icon_basic.png', draw: { blade: '#cfd8dc', handle: '#4e342e', shape: 'chef' } },
+  { id: 'cleaver', name: '중식도', price: 500, pros: '제한시간 +3초', cons: '점수 ×0.85', fx: { time: 3, score: 0.85 },
+    look: { bw: 2.2, handle: 'rgba(214,160,90,0.55)' }, icon: 'assets/knife/game/icon_cleaver.png', draw: { blade: '#b0bec5', handle: '#c79a5b', shape: 'cleaver' } },
+  { id: 'sashimi', name: '사시미칼', price: 1500, pros: 'PERFECT 판정 0.3 → 0.4%p', cons: '콤보 최대 ×2.5', fx: { perfect: 0.4, comboMax: 2.5 },
+    look: { bw: 0.75, blade: 'rgba(225,240,255,0.35)', handle: 'rgba(240,222,180,0.65)' }, icon: 'assets/knife/game/icon_sashimi.png', draw: { blade: '#eceff1', handle: '#e8d6ab', shape: 'long' } },
+  { id: 'gold', name: '황금칼', price: 4000, pros: '동전 +50%', cons: '도전 목숨 2개', fx: { coin: 1.5, lives: 2 },
+    look: { blade: 'rgba(255,196,30,0.62)', handle: 'rgba(170,16,30,0.6)' }, icon: 'assets/knife/game/icon_gold.png', draw: { blade: '#ffca28', handle: '#a3141f', shape: 'chef' } },
+];
+for (const k of KNIVES) loadTex('icon_' + k.id, k.icon);
+const knifeDef = () => KNIVES.find(k => k.id === game.stats.knife) || KNIVES[0];
+const kfx = () => knifeDef().fx;
+const perfectMax = () => kfx().perfect || GRADES[0].max;
+const gradeMax = i => i === 0 ? perfectMax() : GRADES[i].max;
+// 등급 판정은 항상 이걸로 (사시미칼이 PERFECT 상한을 바꿈). 5%p 넘으면 undefined = 빗나감
+const gradeFor = diff => GRADES.find((gr, i) => diff <= gradeMax(i));
+const comboCap = () => kfx().comboMax || COMBO_MAX;
+const livesMax = () => kfx().lives || LIVES_MAX;
+const scoreMul = () => kfx().score || 1;
+const coinMul = () => kfx().coin || 1;
+// 판당 제한시간 (단계 시간 + 칼 보너스). 연습(0)은 0
+const stageTime = () => { const t = curStage().time; return t > 0 ? t + (kfx().time || 0) : 0; };
 // 도전 모드: 목숨 3개. 오차 > LIFE_LOSS_DIFF 또는 시간 초과면 −1, PERFECT면 +1(최대 LIVES_MAX). 0이면 게임 오버.
 const LIVES_MAX = 3, LIFE_LOSS_DIFF = 2.5;
 // 판 수(from)부터 적용되는 단계. time=판당 제한시간(초), start=시작 각도(아래), snap=0° 자동 맞춤, lock=각도 고정, move=물체가 좌우로 미끄러지며 살짝 돎, targets=목표 비율 후보(작은 쪽 %)
@@ -661,7 +701,7 @@ function targetDiff(leftPct, T) {
 }
 const MISS = { name: '빗나감', color: '#ff8a80', pal: ['#ffd6d1', '#ff6d60', '#d3281d'], line: '#4f0c07', burst: null };
 const game = { state: 'title', mode: 'practice', score: 0, shownScore: 0, combo: 0, time: 0, timer: 0, muted: false, stats: loadStats(), bestAtStart: 0, bestBroken: false,
-  lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, run: null, over: null, sel: 0, kbd: false };
+  lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, run: null, over: null, sel: 0, kbd: false, shop: null };
 game.muted = !!game.stats.muted;
 let food = null, lastDef = null, result = null, slash = null;
 let halves = [], drops = [], stains = [], bits = [], sparks = [], texts = [];
@@ -718,15 +758,34 @@ function timeScale(rdt) {
 
 function loadStats() {
   // foodBest: 음식 이름 → 최소 오차(%p). bestDiff: 전체 최소 오차
-  const base = () => ({ v: STATS_V, cuts: 0, perfects: 0, bestCombo: 0, bestScore: 0, bestRound: 0, bestDiff: null, muted: false, foodBest: {} });
+  const base = () => ({ v: STATS_V, cuts: 0, perfects: 0, bestCombo: 0, bestScore: 0, bestRound: 0, bestDiff: null, muted: false, foodBest: {}, coins: 0, knives: ['basic'], knife: 'basic', bestKnife: null });
   try {
     const s = JSON.parse(localStorage.getItem('banddeng_v2') || '{}');
     if (!s || typeof s !== 'object') return base();
     if (s.v !== STATS_V) { s.bestScore = 0; s.v = STATS_V; } // v3: 판당 최대 100→1000점으로 바뀌어 예전 최고 점수는 비교 불가 → 초기화
-    return Object.assign(base(), s, { foodBest: Object.assign({}, s.foodBest) });
+    const o = Object.assign(base(), s, { foodBest: Object.assign({}, s.foodBest) });
+    o.coins = Number.isFinite(o.coins) && o.coins > 0 ? Math.floor(o.coins) : 0; // 깨진 값이면 0
+    // 보유 칼: 아는 id만, 기본 식칼은 항상. 장착 칼이 보유 목록에 없으면 기본
+    o.knives = ['basic', ...(Array.isArray(s.knives) ? s.knives : []).filter(id => id !== 'basic' && KNIVES.some(k => k.id === id))].filter((v, i, a) => a.indexOf(v) === i);
+    if (!o.knives.includes(o.knife)) o.knife = 'basic';
+    return o;
   } catch (e) { return base(); }
 }
-function saveStats() { try { localStorage.setItem('banddeng_v2', JSON.stringify(game.stats)); } catch (e) { /* 저장 불가 환경 무시 */ } }
+function saveStats() {
+  try {
+    // 다른 탭에서 산 칼은 잃지 않게 보유 목록은 합집합 (동전·나머지는 storage 이벤트로 이미 최신을 받아 둔 상태)
+    const cur = JSON.parse(localStorage.getItem('banddeng_v2') || 'null');
+    if (cur && Array.isArray(cur.knives)) for (const id of cur.knives) if (!game.stats.knives.includes(id) && KNIVES.some(k => k.id === id)) game.stats.knives.push(id);
+  } catch (e) { /* 깨진 저장값 무시 */ }
+  try { localStorage.setItem('banddeng_v2', JSON.stringify(game.stats)); } catch (e) { /* 저장 불가 환경 무시 */ }
+}
+// 같은 브라우저 다른 탭이 저장하면(동전 획득·칼 구매·음소거) 이 탭의 기록을 그 값으로 갈아끼움.
+// 안 하면 이 탭이 다음에 저장할 때 오래된 game.stats 전체로 덮어써 다른 탭의 구매·동전이 사라짐. storage 이벤트는 쓴 탭 말고 다른 탭에서만 옴.
+addEventListener('storage', e => {
+  if (e.key !== 'banddeng_v2') return;
+  game.stats = loadStats(); game.muted = !!game.stats.muted;
+  if (game.over && game.over.coins) game.over.t = Math.max(game.over.t, 1.7); // 정산 카운트업은 끝난 상태로 (보유 = 실제 잔액)
+});
 
 // 테스트용: ?food=식빵 (쉼표로 여러 개: ?food=식빵,사과, 이미지 음식만: ?food=img) → 그 음식만 나옴. 이름이 하나도 안 맞으면 전체.
 const FOOD_POOL = (() => {
@@ -780,8 +839,8 @@ function aimKnife(f) {
 
 function startGame(mode = 'challenge') {
   Object.assign(game, { mode, score: 0, shownScore: 0, combo: 0, bestAtStart: game.stats.bestScore || 0, bestBroken: false,
-    lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, over: null,
-    run: { perfects: 0, bestDiff: null, bestFood: null } });
+    lives: livesMax(), round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, over: null,
+    run: { perfects: 0, bestDiff: null, bestFood: null, coins: 0 } });
   knife.phi = 0; knife.phase = 'idle'; knife.h = 1; knife.ghosts = []; cam = null; // 내려가던 칼이 새 판에서 착지(impact)하지 않게
   drops = []; sparks = []; texts = [];
   if (food) halves.push(food);
@@ -800,7 +859,7 @@ function nextRound() {
   if (game.mode === 'challenge') game.stage = stageFor(game.round);
   const st = curStage();
   game.target = st.targets[(Math.random() * st.targets.length) | 0];
-  game.timer = st.time; game.timedOut = false;
+  game.timer = stageTime(); game.timedOut = false;
   const sgn = () => (Math.random() < 0.5 ? -1 : 1);
   if (st.start === 'zero') knife.phi = 0;
   else if (st.start === 'tilt') knife.phi = rand(TILT_MIN, TILT_MAX) * sgn();
@@ -830,12 +889,34 @@ function toTitle() {
   result = null; texts = []; game.over = null; game.mode = 'practice';
   game.state = 'title'; game.sel = 0;
 }
+// ===== 칼 상점 (타이틀·게임 오버에서 진입, 판 중엔 못 바꿈) =====
+// 산 적 없는 칼은 두 번 탭해야 삼(첫 탭 = '구매?' 확인). 동전 부족이면 흔들림 + 남은 양 안내
+function openShop() {
+  if (game.state === 'over') { const o = game.over; o.t = Math.max(o.t, 1.7); o.tickN = 12; } // 정산 카운트업은 상점에 있는 동안 멈추므로 완료 처리 (돌아왔을 때 보유가 음수로 안 보이게)
+  game.shop = { from: game.state, sel: Math.max(0, KNIVES.findIndex(k => k.id === game.stats.knife)), confirm: -1, msg: null, shake: null, t: 0 }; game.state = 'shop'; }
+function closeShop() { game.state = game.shop.from; game.sel = 0; game.shop = null; }
+function shopAct(i) {
+  const sh = game.shop, st = game.stats;
+  if (i >= KNIVES.length) { closeShop(); return; }
+  const k = KNIVES[i]; sh.sel = i;
+  if (st.knives.includes(k.id)) {
+    if (st.knife !== k.id) { st.knife = k.id; saveStats(); sfxNotes([660, 880]); sh.msg = { text: `${k.name} 장착!`, t: 0 }; }
+    sh.confirm = -1; return;
+  }
+  if (st.coins < k.price) { sh.confirm = -1; sh.shake = { i, t: 0 }; sh.msg = { text: `동전 ${(k.price - st.coins).toLocaleString('en-US')}개 더 필요해`, t: 0, bad: true }; sfxNotes([300, 240]); vibrate(30); return; }
+  if (sh.confirm !== i) { sh.confirm = i; sh.msg = null; sfxTick(); return; }
+  st.coins -= k.price; st.knives.push(k.id); st.knife = k.id; saveStats();
+  sh.confirm = -1; sh.msg = { text: `${k.name} 구매 · 장착!`, t: 0 }; sh.buyFx = { i, t: 0 };
+  sfxNotes([784, 988, 1319, 1568]); vibrate([20, 30, 40]);
+}
 function gameOver() {
   const st = game.stats, r = game.run;
   st.bestRound = Math.max(st.bestRound || 0, game.round);
+  const bonus = Math.round(game.score * COIN.scoreRate * coinMul()); // 점수 정산 (황금칼 배수 포함)
+  st.coins += bonus;
   saveStats();
   game.over = { t: 0, score: game.score, round: game.round, perfects: r.perfects, bestDiff: r.bestDiff, bestFood: r.bestFood,
-    newBest: game.score > game.bestAtStart && game.score > 0 };
+    newBest: game.score > game.bestAtStart && game.score > 0, coins: { cut: r.coins, bonus, total: r.coins + bonus, bank: st.coins }, tickN: 0 };
   game.state = 'over'; game.sel = 0;
   sfxNotes(game.over.newBest ? [784, 988, 1319, 1568, 2093] : [392, 330, 262]);
 }
@@ -874,7 +955,7 @@ function impact() {
   if (cut) {
     const tot = cut.aL + cut.aR;
     leftPct = tot > 0 ? cut.aL / tot * 100 : (uC > 0 ? 0 : 100);
-    const pow = targetDiff(leftPct, game.target).diff <= 0.3 ? 1.4 : 1;
+    const pow = targetDiff(leftPct, game.target).diff <= perfectMax() ? 1.4 : 1;
     for (const [h, s] of [[cut.L, -1], [cut.R, 1]]) {
       // 이동 거리 ≈ 0.6×속도(공중 0.29s + 지면 마찰). 넘어지는 조각은 단면 타원 절반 폭만큼 벌어지게
       const want = h.sec && h.sec.tip ? h.sec.L * 0.5 + 24 * S : h.sec && h.sec.lean ? h.sec.D * 0.35 + 50 * S : 70 * S;
@@ -898,7 +979,7 @@ function impact() {
   stains.push({ x: F.px, y: F.py, rx: 1.2 * S, ry: knife.half * 0.7, rot: F.phi, c: '#6d3f1a', life: 1.2 });
 
   const { diff, goal } = targetDiff(leftPct, game.target);
-  const g = GRADES.find(gr => diff <= gr.max);
+  const g = gradeFor(diff);
   shakeT = 0.3; shakeMag = (g && g.perfect ? 12 : 7) * S; hitstop = 0.06;
   sfxChop(def.sound);
   vibrate(g && g.perfect ? [30, 40, 60] : 20);
@@ -917,7 +998,7 @@ function impact() {
   let lifeD = 0;
   if (game.mode === 'challenge') {
     if (timedOut || diff > LIFE_LOSS_DIFF) lifeD = -1;
-    else if (g && g.perfect && game.lives < LIVES_MAX) lifeD = 1;
+    else if (g && g.perfect && game.lives < livesMax()) lifeD = 1;
     game.lives += lifeD;
     if (lifeD) game.lifeFx = { t: 0, d: lifeD, i: lifeD < 0 ? game.lives : game.lives - 1 };
     if (lifeD < 0) { vibrate([60, 40, 60]); shakeMag *= 1.4; }
@@ -934,18 +1015,19 @@ function impact() {
     }
     if (st.bestDiff == null || diff < st.bestDiff) st.bestDiff = diff;
   }
+  const feverBefore = inFever(), comboBefore = game.combo;
   if (g) {
     game.combo = diff <= 1 ? game.combo + 1 : 0;
-    const base = cutScore(diff), mult = comboMult(game.combo), pts = Math.round(base * mult);
+    const base = cutScore(diff), mult = comboMult(game.combo) * scoreMul(), pts = Math.round(base * mult);
     game.score += pts;
     // 최고 점수는 도전 모드만 (연습은 끝이 없어 비교 의미 없음)
-    if (game.mode === 'challenge' && game.score > (st.bestScore || 0)) st.bestScore = game.score;
+    if (game.mode === 'challenge' && game.score > (st.bestScore || 0)) { st.bestScore = game.score; st.bestKnife = knifeDef().id; } // 어떤 칼로 세운 기록인지
     // 이번 게임에서 처음으로 이전 최고 점수를 넘은 순간 1번만 (처음 하는 사람은 제외)
     if (game.mode === 'challenge' && !game.bestBroken && game.bestAtStart > 0 && game.score > game.bestAtStart) {
       game.bestBroken = true;
       banners.push({ icon: '👑', text: '최고 점수 갱신!', sub: `${game.score.toLocaleString('en-US')}점` });
     }
-    const multTxt = mult > 1 ? ` ×${+mult.toFixed(2)}` : '';
+    const multTxt = Math.abs(mult - 1) > 1e-9 ? ` ×${+mult.toFixed(2)}` : '';
     texts.push({ text: g.name, sub: errTxt, subColor: near ? '#ffe082' : '#fff', sub2: `+${base.toLocaleString('en-US')}${multTxt}`, x: W / 2, y: popY, size: 48 * S, color: g.color, grade: g, t: 0, dur: hold });
     if (g.perfect) {
       st.perfects++;
@@ -964,6 +1046,20 @@ function impact() {
     texts.push({ text: MISS.name, sub: errTxt, subColor: near ? '#ffe082' : '#fff', x: W / 2, y: popY, size: 44 * S, color: MISS.color, grade: MISS, t: 0, dur: hold });
   }
   st.bestCombo = Math.max(st.bestCombo, game.combo);
+  // 동전 (도전 모드만) + 피버 시작/끝
+  const fever = inFever(), badge = texts[texts.length - 1];
+  if (game.mode === 'challenge' && g) {
+    const flawless = !!(cut && cut.aL > 0 && cut.aR > 0 && diff <= CAM_FULL);
+    const coins = Math.round(cutCoins(GRADES.indexOf(g), diff, flawless, timedOut ? 0 : game.timer, fever) * coinMul());
+    if (coins > 0) { st.coins += coins; game.run.coins += coins; badge.coins = coins; badge.coinFever = fever; }
+  }
+  if (!feverBefore && fever) {
+    banners.push({ icon: '🔥', text: '피버!', sub: game.mode === 'challenge' ? `콤보가 끊길 때까지 동전 ×${COIN.fever}` : '콤보가 끊길 때까지', sfx: [523, 784, 1047, 1319, 1568] });
+    game.feverFx = { t: 0, on: true };
+  } else if (feverBefore && !fever) {
+    banners.push({ icon: '💨', text: '피버 끝', sub: `콤보 ${comboBefore}에서 끊김`, sfx: [523, 392, 262], cool: true });
+    game.feverFx = { t: 0, on: false };
+  }
   if (cam && cam.kind === 'full') {
     cam.hit = true; hitstop = 0; slowmo = 0; // 시간은 캠이 조절
     st.flawless = (st.flawless || 0) + 1;
@@ -1092,7 +1188,7 @@ function update(dt, rdt, wdt = rdt) { // dt=시뮬(슬로모 반영), rdt=실시
   knife.ghosts = knife.ghosts.filter(g => g.a > 0);
   if (result) {
     result.t += dt;
-    result.banners.forEach((b, i) => { if (!b.played && result.t > BANNER_T0 + i * BANNER_GAP) { b.played = true; sfxNotes([880, 1175, 1568]); vibrate(25); } });
+    result.banners.forEach((b, i) => { if (!b.played && result.t > BANNER_T0 + i * BANNER_GAP) { b.played = true; sfxNotes(b.sfx || [880, 1175, 1568]); vibrate(b.cool ? 15 : 25); if (b.icon === '🔥') flash = { c: '255,120,40', t: 0.25, dur: 0.25 }; } });
   }
   // HUD 점수는 실제 점수를 빠르게 따라가며 올라간다
   const ds = game.score - game.shownScore;
@@ -1132,11 +1228,31 @@ function update(dt, rdt, wdt = rdt) { // dt=시뮬(슬로모 반영), rdt=실시
     }
     case 'result':
       break;
-    case 'over':
-      game.over.t += rdt;
+    case 'shop': {
+      const sh = game.shop; sh.t += rdt;
+      if (sh.msg && (sh.msg.t += rdt) > 2) sh.msg = null;
+      if (sh.shake && (sh.shake.t += rdt) > 0.4) sh.shake = null;
+      if (sh.buyFx && (sh.buyFx.t += rdt) > 1) sh.buyFx = null;
       break;
+    }
+    case 'over': {
+      const o = game.over; o.t += rdt;
+      const n = Math.floor(overCoinP(o) * 12); // 동전 정산 카운트업 짤랑
+      if (o.coins.total > 0 && n > o.tickN) { o.tickN = n; sfxCoin(); }
+      break;
+    }
   }
   if (game.lifeFx && (game.lifeFx.t += rdt) > 1.2) game.lifeFx = null;
+  if (game.feverFx && (game.feverFx.t += rdt) > 1.5) game.feverFx = null;
+  // 피버: 칼날에서 불씨가 피어오름 (sparks 재사용, 'lighter'로 그려져 불꽃처럼)
+  if (feverShown() && game.state !== 'result' && rdt > 0) {
+    const F = knife.phase !== 'idle' && knife.cut ? knife.cut : knifeFrame();
+    game.ember = (game.ember || 0) + rdt * 45; // 초당 45개
+    for (; game.ember >= 1; game.ember--) {
+      const p = kToWorld(F, rand(-2, 2) * S, rand(-0.9, 0.9) * knife.half);
+      sparks.push({ x: p.x, y: p.y, vx: rand(-30, 30) * S, vy: rand(-140, -60) * S, life: rand(0.5, 0.9), size: rand(1.5, 3.5) * S, c: ['#ff7043', '#ffb300', '#ffd54f'][(Math.random() * 3) | 0] });
+    }
+  }
 }
 
 // ===== 그리기 =====
@@ -1161,6 +1277,21 @@ function funText(str, x, y, size, color, align = 'center', stroke = 'rgba(40,20,
   ctx.lineWidth = size * sw; ctx.strokeStyle = stroke; ctx.strokeText(str, x, y);
   ctx.fillStyle = color; ctx.fillText(str, x, y);
   return ctx.measureText(str).width;
+}
+// 동전 아이콘(직접 그림: 🪙 이모지는 기기마다 회색이거나 없음) + 옆에 글자. align은 아이콘+글자 묶음 기준
+function coinIcon(x, y, r) {
+  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+  g.addColorStop(0, '#fff3a0'); g.addColorStop(0.55, '#ffc928'); g.addColorStop(1, '#e08a00');
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = g; ctx.fill();
+  ctx.lineWidth = Math.max(1, r * 0.16); ctx.strokeStyle = '#8a4b00'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, r * 0.62, 0, TAU); ctx.lineWidth = Math.max(1, r * 0.1); ctx.strokeStyle = 'rgba(160,90,0,0.7)'; ctx.stroke();
+}
+function coinText(str, x, y, size, color, align = 'center', stroke, sw) {
+  ctx.font = `${size}px ${FONT_FUN}`; const tw = ctx.measureText(str).width, r = size * 0.42, gap = size * 0.25, w = r * 2 + gap + tw;
+  const x0 = align === 'left' ? x : align === 'right' ? x - w : x - w / 2;
+  coinIcon(x0 + r, y, r);
+  funText(str, x0 + r * 2 + gap, y, size, color, 'left', stroke, sw);
+  return w;
 }
 function text(str, x, y, size, color, align = 'center', weight = 900) {
   ctx.font = `${weight} ${size}px ${FONT}`;
@@ -1319,11 +1450,26 @@ function knifeShadow() { // 칼 실루엣만 어둡게 칠한 캐시 (그림자�
   g.drawImage(img, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#1e0f05'; g.fillRect(0, 0, c.width, c.height);
   return (knifeShadowCv = c);
 }
+// 장착한 칼 색: 원본 칼 이미지에 날/손잡이 구역별로 색을 덧칠한 캐시 (칼 id별 1장)
+const knifeSkinCv = {};
+function knifeSkin() {
+  const kd = knifeDef(), L = kd.look;
+  if (!L || (!L.blade && !L.handle)) return TEX.knife;
+  if (knifeSkinCv[kd.id]) return knifeSkinCv[kd.id];
+  const img = TEX.knife, c = document.createElement('canvas'), K = KNIFE_IMG;
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0); g.globalCompositeOperation = 'source-atop'; // 칼 실루엣 안에만
+  if (L.blade) { g.fillStyle = L.blade; g.fillRect(0, 0, c.width, K.bolster); }
+  if (L.handle) { g.fillStyle = L.handle; g.fillRect(0, K.bolster + 40, c.width, c.height); } // 볼스터(쇠)는 살짝 남김
+  return (knifeSkinCv[kd.id] = c);
+}
 function knifeImage(x, alpha, shadow) {
-  const K = KNIFE_IMG, img = shadow ? knifeShadow() : TEX.knife, iw = img.width || img.naturalWidth;
+  const K = KNIFE_IMG, img = shadow ? knifeShadow() : knifeSkin(), iw = img.width || img.naturalWidth;
   const hs = K.handle * S / (K.h - K.bolster); // 손잡이 쪽 배율 = 가로 배율(날 폭도 이 배율 → 약 4S)
+  const bw = (knifeDef().look && knifeDef().look.bw) || 1; // 날(등) 폭: 중식도 두껍게, 사시미 얇게
   ctx.globalAlpha = alpha;
-  ctx.drawImage(img, 0, K.tip, iw, K.bolster - K.tip, x - K.cx * hs, -knife.half, iw * hs, 2 * knife.half);
+  ctx.drawImage(img, 0, K.tip, iw, K.bolster - K.tip, x - K.cx * hs * bw, -knife.half, iw * hs * bw, 2 * knife.half);
   ctx.drawImage(img, 0, K.bolster, iw, K.h - K.bolster, x - K.cx * hs, knife.half, iw * hs, (K.h - K.bolster) * hs);
   ctx.globalAlpha = 1;
 }
@@ -1375,6 +1521,15 @@ function drawKnifeAll() {
   for (const g of knife.ghosts) drawKnifeAt(F, g.h, g.a);
   const wob = knife.phase === 'stuck' ? Math.sin(knife.t * 70) * 2 * S * (1 - knife.t / 0.22) : 0;
   drawKnifeAt(F, knife.h + bob, 1, wob);
+  if (feverShown()) { // 피버: 칼날이 달아오름 (주황 빛, 일렁임)
+    const sc = 1 + 0.16 * (knife.h + bob);
+    ctx.save(); ctx.translate(F.px + wob, F.py); ctx.rotate(F.phi); ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.45 + 0.2 * Math.sin(game.time * 13);
+    ctx.strokeStyle = 'rgba(255,120,30,0.9)'; ctx.lineCap = 'round'; ctx.lineWidth = 5 * S * sc;
+    ctx.shadowColor = 'rgba(255,80,0,1)'; ctx.shadowBlur = 16 * S;
+    ctx.beginPath(); ctx.moveTo(0, -knife.half * sc); ctx.lineTo(0, knife.half * sc); ctx.stroke();
+    ctx.restore();
+  }
 
   if (aiming) { // 조준 표시: 얇은 칼날 자체가 절단선. 칼끝 위 삼각형 + 조작 중엔 칼날에 주황 빛
     const on = !!((drag && drag.moved > 0) || sliderDrag || twist);
@@ -1457,11 +1612,24 @@ function drawHUD() {
   funText(bestLabel, x + sw + 54 * S, y + 1 * S, 15 * S, '#fff3e0', 'left', 'rgba(40,20,8,0.6)', 0.12);
   // 🔥 콤보
   if (game.combo >= 1) {
-    const m = comboMult(game.combo), cy = y + 40 * S, label = m > 1 ? `콤보 ${game.combo} ×${+m.toFixed(2)}` : `콤보 ${game.combo}`;
-    ctx.font = `${18 * S}px ${FONT_FUN}`; const cw = ctx.measureText(label).width;
-    pill(x, cy - 17 * S, cw + 56 * S, 34 * S);
+    const m = comboMult(game.combo), cy = y + 40 * S, fv = inFever();
+    const label = fv ? `피버! 콤보 ${game.combo} ×${+m.toFixed(2)}` : m > 1 ? `콤보 ${game.combo} ×${+m.toFixed(2)}` : `콤보 ${game.combo}`;
+    ctx.font = `${18 * S}px ${FONT_FUN}`; const cw = ctx.measureText(label).width, pw = cw + 56 * S;
+    if (fv) { // 피버: 주황→빨강 알약이 숨쉬듯 빛남 + 시작 순간 크게 튐
+      const ff = game.feverFx && game.feverFx.on ? game.feverFx.t : 9, sc = ff < 0.35 ? 1 + 0.35 * Math.sin(ff / 0.35 * Math.PI) : 1;
+      ctx.save(); ctx.translate(x, cy); ctx.scale(sc, sc); ctx.translate(-x, -cy);
+      const gg = ctx.createLinearGradient(x, 0, x + pw, 0); gg.addColorStop(0, '#ff6d00'); gg.addColorStop(1, '#d50000');
+      ctx.shadowColor = 'rgba(255,110,0,0.9)'; ctx.shadowBlur = (10 + 6 * Math.sin(game.time * 8)) * S;
+      rr(x, cy - 17 * S, pw, 34 * S, 17 * S); ctx.fillStyle = gg; ctx.fill(); ctx.shadowBlur = 0;
+      ctx.lineWidth = 2 * S; ctx.strokeStyle = '#ffe082'; ctx.stroke();
+      ctx.font = `${17 * S}px ${FONT}`; ctx.textAlign = 'left'; ctx.fillText('🔥', x + 12 * S, cy + 1 * S);
+      funText(label, x + 38 * S, cy + 1 * S, 18 * S, '#fff8e1', 'left', 'rgba(110,20,0,0.95)', 0.2);
+      ctx.restore();
+    } else {
+    pill(x, cy - 17 * S, pw, 34 * S);
     ctx.font = `${17 * S}px ${FONT}`; ctx.textAlign = 'left'; ctx.fillText('🔥', x + 12 * S, cy + 1 * S);
     funText(label, x + 38 * S, cy + 1 * S, 18 * S, '#ffd54f', 'left');
+    }
   }
   drawSoundBtn();
   drawLivesOrMenu(y + 40 * S);
@@ -1504,10 +1672,10 @@ function drawLivesOrMenu(cy) {
     funText(game.kbd ? '메뉴 Esc' : '메뉴', b.x + b.w / 2, b.y + b.h / 2 + 1 * S, (game.kbd ? 13 : 16) * S, '#fff');
     return;
   }
-  const r = 10 * S, gap = 26 * S, w = gap * LIVES_MAX + 14 * S, x0 = W - 14 * S - w;
+  const r = 10 * S, gap = 26 * S, LM = livesMax(), w = gap * LM + 14 * S, x0 = W - 14 * S - w;
   pill(x0, cy - 17 * S, w, 34 * S);
   const fx = game.lifeFx;
-  for (let i = 0; i < LIVES_MAX; i++) {
+  for (let i = 0; i < LM; i++) {
     const hx = x0 + 7 * S + gap * (i + 0.5);
     let sc = 1, dx = 0;
     if (fx && fx.i === i) {
@@ -1521,7 +1689,7 @@ function drawLivesOrMenu(cy) {
 }
 // 가운데 2번째 줄: 남은 시간 막대 (조준 중에만 줄어듦, 3초 이하 빨강+깜빡)
 function drawTimer(cy) {
-  const st = curStage(), k = clamp(game.timer / st.time, 0, 1), w = 120 * S, x = W / 2 - w / 2 + 8 * S, h = 12 * S;
+  const k = clamp(game.timer / stageTime(), 0, 1), w = 120 * S, x = W / 2 - w / 2 + 8 * S, h = 12 * S;
   const low = game.timer < 3 && game.state === 'aim';
   ctx.globalAlpha = low ? 0.75 + 0.25 * Math.sin(game.time * 14) : 1;
   pill(x - 30 * S, cy - 15 * S, w + 40 * S, 30 * S);
@@ -1543,12 +1711,16 @@ function button(b, label, primary, focused) {
 // 마우스가 있는 기기(데스크톱)에서만 키보드 안내 표시
 const HAS_HOVER = (() => { try { return matchMedia('(hover: hover)').matches; } catch (e) { return false; } })();
 const hit = (b, x, y) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
-const titleBtns = () => { const w = Math.min(260 * S, W - 60 * S), x = (W - w) / 2, y = H * 0.24 + 128 * S;
-  return { challenge: { x, y, w, h: 58 * S }, practice: { x: x + w * 0.12, y: y + 72 * S, w: w * 0.76, h: 46 * S } }; };
-const overBtns = () => { const w = Math.min(260 * S, W - 60 * S), x = (W - w) / 2, y = H * 0.24 + 250 * S;
-  return { again: { x, y, w, h: 58 * S }, practice: { x: x + w * 0.12, y: y + 72 * S, w: w * 0.76, h: 46 * S } }; };
+// 큰 버튼 1개 + 아래 작은 버튼 2개 나란히([연습 모드] [칼 상점]). 키보드 선택 순서 = 반환 순서
+const btnRow = (y, big) => { const w = Math.min(260 * S, W - 60 * S), x = (W - w) / 2, hw = (w - 10 * S) / 2;
+  return { [big]: { x, y, w, h: 58 * S }, practice: { x, y: y + 72 * S, w: hw, h: 46 * S }, shop: { x: x + hw + 10 * S, y: y + 72 * S, w: hw, h: 46 * S } }; };
+const titleBtns = () => btnRow(H * 0.24 + 128 * S, 'challenge');
+const overBtns = () => btnRow(H * 0.24 + 302 * S, 'again');
+// 게임 오버 동전 정산 카운트업 진행도 (0.7초부터 1초 동안)
+const overCoinP = o => easeOutCubic(clamp((o.t - 0.7) / 1, 0, 1));
 function drawOver() {
   const o = game.over, k = easeOutBack(Math.min(1, o.t / 0.35)), st = game.stats;
+  const cp = overCoinP(o), earned = Math.round(o.coins.total * cp), bank = Math.max(0, game.stats.coins - o.coins.total + earned); // 실제 잔액 기준 (정산 뒤 상점에서 쓴 동전 반영)
   ctx.fillStyle = `rgba(20,12,6,${0.62 * Math.min(1, o.t * 4)})`; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.translate(W / 2, H * 0.24); ctx.scale(k, k);
   funText('게임 오버', 0, 0, 54 * S, '#ff8a65', 'center', 'rgba(70,20,5,0.95)', 0.22);
@@ -1561,16 +1733,91 @@ function drawOver() {
     ['도달', `${o.round}판 · ${stageFor(o.round) + 1}단계`],
     ['PERFECT', `${o.perfects}개`],
     ['가장 정확', o.bestDiff == null ? '-' : `${o.bestFood} ${o.bestDiff.toFixed(2)}%p`],
+    ['동전', `+${earned.toLocaleString('en-US')}${o.coins.bonus ? ` (점수 보너스 ${o.coins.bonus.toLocaleString('en-US')})` : ''}`, '#ffd54f'],
+    ['보유', bank.toLocaleString('en-US'), '#ffd54f', true],
   ];
   const pw = Math.min(280 * S, W - 50 * S);
   pill(-pw / 2, 146 * S, pw, rows.length * 26 * S + 14 * S, 0.5);
-  rows.forEach(([a, b], i) => {
-    const ry = 146 * S + 20 * S + i * 26 * S;
+  rows.forEach(([a, b, col, icon], i) => {
+    const ry = 146 * S + 20 * S + i * 26 * S, pop = col && cp > 0 && cp < 1 ? 1 + 0.06 * Math.sin(o.t * 40) : 1;
     funText(a, -pw / 2 + 18 * S, ry, 15 * S, '#ffe0b2', 'left', 'rgba(30,15,5,0.6)', 0.1);
-    funText(b, pw / 2 - 18 * S, ry, 16 * S, '#fff', 'right', 'rgba(30,15,5,0.6)', 0.1);
+    if (icon) coinText(b, pw / 2 - 18 * S, ry, 16 * S * pop, col, 'right', 'rgba(30,15,5,0.6)', 0.1);
+    else funText(b, pw / 2 - 18 * S, ry, 16 * S * pop, col || '#fff', 'right', 'rgba(30,15,5,0.6)', 0.1);
   });
   ctx.restore();
-  if (o.t > 0.6) { const b = overBtns(); ctx.globalAlpha = Math.min(1, (o.t - 0.6) * 4); button(b.again, '다시 하기', true, game.kbd && game.sel === 0); button(b.practice, '연습 모드', false, game.kbd && game.sel === 1); ctx.globalAlpha = 1; }
+  if (o.t > 0.6) { const b = overBtns(); ctx.globalAlpha = Math.min(1, (o.t - 0.6) * 4); button(b.again, '다시 하기', true, game.kbd && game.sel === 0); button(b.practice, '연습 모드', false, game.kbd && game.sel === 1); button(b.shop, '칼 상점', false, game.kbd && game.sel === 2); ctx.globalAlpha = 1; }
+}
+
+// ----- 상점 화면 -----
+const shopLayout = () => {
+  const x = 16 * S, w = W - 32 * S, h = 96 * S, gap = 10 * S, y0 = safeTop + 86 * S;
+  const cards = KNIVES.map((k, i) => ({ x, y: y0 + i * (h + gap), w, h }));
+  return { cards, back: { x: W / 2 - 90 * S, y: y0 + KNIVES.length * (h + gap) + 6 * S, w: 180 * S, h: 50 * S } };
+};
+// 상점 카드 아이콘: 생성 이미지(옆모습)가 있으면 그걸, 없으면 코드로 그린 옆모습 (칼날 오른쪽)
+function drawKnifeIcon(k, cx, cy, w, h) {
+  const key = 'icon_' + k.id;
+  if (texReady(key)) {
+    const img = TEX[key], sc = Math.min(w / img.naturalWidth, h / img.naturalHeight);
+    ctx.drawImage(img, cx - img.naturalWidth * sc / 2, cy - img.naturalHeight * sc / 2, img.naturalWidth * sc, img.naturalHeight * sc);
+    return;
+  }
+  const d = k.draw, L = w * 0.92, x0 = cx - L / 2, hl = L * 0.34, bx = x0 + hl;
+  ctx.fillStyle = d.handle; rr(x0, cy - h * 0.07, hl, h * 0.14 + 2 * S, 5 * S); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.7)'; for (const f of [0.3, 0.55, 0.8]) { ctx.beginPath(); ctx.arc(x0 + hl * f, cy, 2 * S, 0, TAU); ctx.fill(); }
+  ctx.fillStyle = d.blade; ctx.strokeStyle = 'rgba(30,40,50,0.6)'; ctx.lineWidth = 1.2 * S; ctx.beginPath();
+  if (d.shape === 'cleaver') { const bh = h * 0.62; ctx.moveTo(bx, cy - bh * 0.35); ctx.lineTo(x0 + L, cy - bh * 0.35); ctx.lineTo(x0 + L, cy + bh * 0.65); ctx.lineTo(bx, cy + bh * 0.65); }
+  else if (d.shape === 'long') { ctx.moveTo(bx, cy - h * 0.08); ctx.lineTo(x0 + L, cy - h * 0.06); ctx.lineTo(bx, cy + h * 0.14); }
+  else { ctx.moveTo(bx, cy - h * 0.1); ctx.lineTo(x0 + L * 0.95, cy - h * 0.08); ctx.quadraticCurveTo(x0 + L * 0.9, cy + h * 0.1, bx, cy + h * 0.26); }
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+}
+function drawShop() {
+  const sh = game.shop, st = game.stats, L = shopLayout();
+  ctx.fillStyle = 'rgba(20,14,10,0.72)'; ctx.fillRect(0, 0, W, H);
+  funText('칼 상점', W / 2, safeTop + 44 * S, 34 * S, '#ffd54f', 'center', 'rgba(70,30,5,0.95)', 0.22);
+  drawCoinPill(st.coins);
+  KNIVES.forEach((k, i) => {
+    const c = L.cards[i], owned = st.knives.includes(k.id), on = st.knife === k.id, sel = game.kbd && sh.sel === i;
+    const dx = sh.shake && sh.shake.i === i ? Math.sin(sh.shake.t * 50) * 6 * S * (1 - sh.shake.t / 0.4) : 0;
+    const pop = sh.buyFx && sh.buyFx.i === i ? 1 + 0.06 * Math.sin(Math.min(1, sh.buyFx.t / 0.3) * Math.PI) : 1;
+    ctx.save(); ctx.translate(c.x + c.w / 2 + dx, c.y + c.h / 2); ctx.scale(pop, pop); ctx.translate(-c.w / 2, -c.h / 2);
+    rr(0, 0, c.w, c.h, 18 * S); ctx.fillStyle = on ? 'rgba(120,60,10,0.9)' : owned ? 'rgba(70,45,28,0.9)' : 'rgba(40,28,20,0.9)'; ctx.fill();
+    ctx.lineWidth = (on ? 3 : 1.5) * S; ctx.strokeStyle = on ? '#ffb74d' : sel ? '#fff' : 'rgba(255,220,180,0.25)'; ctx.stroke();
+    if (sel && on) { rr(-4 * S, -4 * S, c.w + 8 * S, c.h + 8 * S, 22 * S); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * S; ctx.stroke(); }
+    ctx.globalAlpha = owned || st.coins >= k.price ? 1 : 0.6;
+    drawKnifeIcon(k, 62 * S, c.h / 2 + 4 * S, 104 * S, 64 * S);
+    ctx.globalAlpha = 1;
+    const tx = 122 * S;
+    // 오른쪽: 장착 중 / 장착 / 가격 / 구매?  설명은 버튼 앞까지만 (대체 글꼴로 넓어지면 글자를 줄여 맞춤)
+    const bw = 78 * S, bh = 34 * S, bx = c.w - bw - 12 * S, by = c.h / 2 - bh / 2, maxW = bx - tx - 8 * S;
+    const fit = (str, size) => { ctx.font = `${size}px ${FONT_FUN}`; const w = ctx.measureText(str).width; return w > maxW ? size * maxW / w : size; };
+    const pros = `＋ ${k.pros}`, cons = `－ ${k.cons}`;
+    funText(k.name, tx, 24 * S, fit(k.name, 19 * S), '#fff', 'left', 'rgba(30,15,5,0.8)', 0.14);
+    funText(pros, tx, 50 * S, fit(pros, 12.5 * S), '#a5e6a0', 'left', 'rgba(20,10,5,0.7)', 0.12);
+    if (k.cons) funText(cons, tx, 72 * S, fit(cons, 12.5 * S), '#ff9e8f', 'left', 'rgba(20,10,5,0.7)', 0.12);
+    if (on) funText('장착 중', bx + bw / 2, c.h / 2, 15 * S, '#ffd54f', 'center', 'rgba(60,25,0,0.9)', 0.16);
+    else {
+      const confirm = sh.confirm === i, can = owned || st.coins >= k.price;
+      rr(bx, by, bw, bh, bh / 2);
+      ctx.fillStyle = confirm ? '#f4511e' : owned ? '#6d4c41' : can ? 'rgba(255,193,7,0.22)' : 'rgba(0,0,0,0.35)'; ctx.fill();
+      ctx.lineWidth = 1.5 * S; ctx.strokeStyle = confirm ? '#ffccbc' : owned ? '#bcaaa4' : can ? '#ffca28' : 'rgba(255,255,255,0.15)'; ctx.stroke();
+      if (owned) funText('장착', bx + bw / 2, c.h / 2 + 1 * S, 15 * S, '#fff');
+      else if (confirm) funText('구매?', bx + bw / 2, c.h / 2 + 1 * S, 15 * S, '#fff', 'center', 'rgba(110,30,0,0.95)', 0.18);
+      else coinText(k.price.toLocaleString('en-US'), bx + bw / 2, c.h / 2 + 1 * S, 14 * S, can ? '#ffd54f' : '#9e9e9e', 'center', 'rgba(30,15,5,0.8)', 0.14);
+    }
+    ctx.restore();
+  });
+  button(L.back, '뒤로', false, game.kbd && sh.sel === KNIVES.length);
+  if (sh.msg) {
+    const a = Math.min(1, (2 - sh.msg.t) * 3), y = L.back.y + L.back.h + 30 * S;
+    ctx.globalAlpha = a; funText(sh.msg.text, W / 2, y, 17 * S, sh.msg.bad ? '#ff8a80' : '#ffe082', 'center', 'rgba(40,15,5,0.9)', 0.18); ctx.globalAlpha = 1;
+  } else if (sh.confirm >= 0) funText('한 번 더 누르면 구매', W / 2, L.back.y + L.back.h + 30 * S, 15 * S, '#ffccbc', 'center', 'rgba(40,15,5,0.9)', 0.16);
+  drawSoundBtn();
+}
+// 왼쪽 위 보유 동전 알약 (타이틀·상점)
+function drawCoinPill(n) {
+  const lb = (n || 0).toLocaleString('en-US'); ctx.font = `${18 * S}px ${FONT_FUN}`; const cw = ctx.measureText(lb).width + 18 * S * 1.09;
+  pill(14 * S, safeTop + 14 * S, cw + 28 * S, 40 * S); coinText(lb, 28 * S, safeTop + 35 * S, 18 * S, '#ffd54f', 'left');
 }
 
 // 기록 배너(🏆 음식별 최고 정확도 / 👑 최고 점수 갱신): 도마 아래쪽, 결과 뒤에 차례로 튀어나옴
@@ -1631,6 +1878,12 @@ function drawBadge(t) {
     ctx.lineWidth = s2 * 0.24; ctx.strokeStyle = 'rgba(70,35,0,0.95)'; ctx.strokeText(t.sub2, 0, y2);
     const yg = ctx.createLinearGradient(0, y2 - s2 / 2, 0, y2 + s2 / 2); yg.addColorStop(0, '#fff6a8'); yg.addColorStop(1, '#ffb300');
     ctx.fillStyle = yg; ctx.fillText(t.sub2, 0, y2);
+  }
+  if (t.coins && t.t > 0.25) { // 🪙 +동전 (피버면 주황 + ×2 표시), 살짝 늦게 튀어나옴
+    const k = Math.min(1, (t.t - 0.25) / 0.2), y3 = size * 2.12;
+    ctx.save(); ctx.translate(0, y3); ctx.scale(easeOutBack(k), easeOutBack(k));
+    coinText(`+${t.coins.toLocaleString('en-US')}${t.coinFever ? ` 피버 ×${COIN.fever}` : ''}`, 0, 0, size * 0.42, t.coinFever ? '#ffab40' : '#ffe082', 'center', 'rgba(70,35,0,0.95)', 0.22);
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -1721,6 +1974,13 @@ function drawCamOverlay() {
   }
 }
 
+// 피버: 화면 가장자리가 불타듯 주황으로 일렁임 (가운데는 비워 조준 방해 안 함)
+function drawFeverEdge() {
+  const a = 0.5 + 0.12 * Math.sin(game.time * 6) + 0.06 * Math.sin(game.time * 17);
+  const rg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.38, W / 2, H / 2, Math.hypot(W, H) * 0.52);
+  rg.addColorStop(0, 'rgba(255,90,0,0)'); rg.addColorStop(0.6, `rgba(255,100,0,${a * 0.35})`); rg.addColorStop(1, `rgba(230,40,0,${a})`);
+  ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+}
 function draw() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.fillStyle = '#3b2314'; ctx.fillRect(0, 0, W, H);
@@ -1768,6 +2028,7 @@ function draw() {
 
   if (flash) { ctx.fillStyle = `rgba(${flash.c},${0.4 * flash.t / flash.dur})`; ctx.fillRect(0, 0, W, H); }
   drawCamOverlay(); // 번쩍임 위에 레터박스·도장 (레터박스가 물들지 않게)
+  if (feverShown() && !(cam && cam.kind === 'full')) drawFeverEdge();
 
   if (game.state === 'title') {
     ctx.fillStyle = 'rgba(20,25,30,0.5)'; ctx.fillRect(0, 0, W, H);
@@ -1778,14 +2039,21 @@ function draw() {
     const tb = titleBtns();
     button(tb.challenge, '도전 모드', true, game.kbd && game.sel === 0);
     button(tb.practice, '연습 모드', false, game.kbd && game.sel === 1);
+    button(tb.shop, '칼 상점', false, game.kbd && game.sel === 2);
     const ly = tb.practice.y + tb.practice.h + 30 * S;
-    text('도전: 목숨 3개 · 오차 2.5%p 넘으면 −1 · PERFECT면 +1', W / 2, ly, 12 * S, '#ffe0b2', 'center', 700);
-    if (st.bestScore || st.bestDiff != null) text(`최고 점수 ${(st.bestScore || 0).toLocaleString('en-US')}${st.bestRound ? ` · 최고 ${st.bestRound}판` : ''}${st.bestDiff != null ? ` · 최소 오차 ${st.bestDiff.toFixed(2)}%p` : ''}`, W / 2, ly + 26 * S, 13 * S, '#ffe082', 'center', 700);
-    if (HAS_HOVER) text('키보드: ↑↓ 선택 · Enter 시작 · P 연습 · Esc 메뉴', W / 2, H - safeBot - 92 * S, 12 * S, 'rgba(255,240,220,0.75)', 'center', 700);
+    text(`도전: 목숨 ${livesMax()}개 · 오차 2.5%p 넘으면 −1 · PERFECT면 +1`, W / 2, ly, 12 * S, '#ffe0b2', 'center', 700);
+    const bk = st.bestScore && st.bestKnife && st.bestKnife !== 'basic' ? KNIVES.find(k => k.id === st.bestKnife) : null;
+    if (st.bestScore || st.bestDiff != null) text(`최고 점수 ${(st.bestScore || 0).toLocaleString('en-US')}${bk ? `(${bk.name})` : ''}${st.bestRound ? ` · 최고 ${st.bestRound}판` : ''}${st.bestDiff != null ? ` · 최소 오차 ${st.bestDiff.toFixed(2)}%p` : ''}`, W / 2, ly + 26 * S, 13 * S, '#ffe082', 'center', 700);
+    const equipped = knifeDef().id !== 'basic', kbY = H - safeBot - 92 * S;
+    if (equipped) text(`장착: ${knifeDef().name} · ${knifeDef().pros} / ${knifeDef().cons}`, W / 2, ly + 70 * S, 12 * S, '#ffcc80', 'center', 700);
+    // 키보드 안내는 위 안내 줄들과 겹치면 숨김 (낮은 창 + Netlify 배지 여백)
+    if (HAS_HOVER && kbY > ly + (equipped ? 70 : 48) * S + 18 * S) text('키보드: ↑↓ 선택 · Enter 시작 · P 연습 · S 상점 · Esc 메뉴', W / 2, kbY, 12 * S, 'rgba(255,240,220,0.75)', 'center', 700);
     if (st.cuts) text(`지금까지 ${st.cuts}개 · PERFECT ${st.perfects} · 최고 콤보 ${st.bestCombo}`, W / 2, ly + 48 * S, 13 * S, '#e0f2f1', 'center', 700);
+    drawCoinPill(st.coins); // 보유 동전 (왼쪽 위)
     drawSoundBtn();
     return;
   }
+  if (game.state === 'shop') { drawShop(); return; }
   if (cam && cam.kind === 'full' && cam.phase !== 'out') return; // 캠 중엔 HUD·배지 숨김 (줌아웃부터 보임)
   drawHUD();
   for (const t of texts) {
@@ -1857,6 +2125,7 @@ function tone(freq, t, dur, type = 'sine', vol = 0.18) {
   o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + 0.05);
 }
 function sfxNotes(fs) { if (!audioOn()) return; const t = AC.currentTime + 0.05; fs.forEach((f, i) => tone(f, t + i * 0.08, 0.2, 'triangle')); }
+function sfxCoin() { if (!audioOn()) return; const t = AC.currentTime + 0.01; tone(1976, t, 0.06, 'square', 0.04); tone(2637, t + 0.05, 0.08, 'square', 0.04); }
 function sfxPerfect() { sfxNotes([784, 988, 1319, 1568]); }
 function sfxCamIn() { if (!audioOn()) return; const t = AC.currentTime + 0.02; tone(55, t, 0.18, 'sine', 0.35); tone(55, t + 0.22, 0.18, 'sine', 0.25); } // 심장 쿵쿵
 function sfxCamHit() { // 낮은 쿵 + 금속 울림
@@ -1890,8 +2159,9 @@ cv.addEventListener('pointerdown', e => {
     game.muted = game.stats.muted = !game.muted; saveStats(); return;
   }
   const px = e.clientX, py = e.clientY;
-  if (game.state === 'title') { const b = titleBtns(); if (hit(b.challenge, px, py)) startGame('challenge'); else if (hit(b.practice, px, py)) startGame('practice'); return; }
-  if (game.state === 'over') { if (game.over.t < 0.6) return; const b = overBtns(); if (hit(b.again, px, py)) startGame('challenge'); else if (hit(b.practice, px, py)) startGame('practice'); return; }
+  if (game.state === 'shop') { const t = shopTarget(px, py); shopPress = t == null ? null : { id: e.pointerId, t, x: px, y: py }; return; } // 실행은 뗄 때 (끌어서 취소 가능)
+  if (game.state === 'title') { const b = titleBtns(); if (hit(b.challenge, px, py)) startGame('challenge'); else if (hit(b.practice, px, py)) startGame('practice'); else if (hit(b.shop, px, py)) openShop(); return; }
+  if (game.state === 'over') { if (game.over.t < 0.6) return; const b = overBtns(); if (hit(b.again, px, py)) startGame('challenge'); else if (hit(b.practice, px, py)) startGame('practice'); else if (hit(b.shop, px, py)) openShop(); return; }
   if (game.mode === 'practice' && hit(menuBtn(), px, py) && game.state !== 'chop') { toTitle(); return; }
   if (game.state === 'result') { if (result.t > 0.5) advance(); return; }
   if (!canAim()) return;
@@ -1920,7 +2190,14 @@ cv.addEventListener('pointermove', e => {
     if (game.state === 'aim') moveKnife(dd * accel(dd));
   }
 });
+// 상점: 누른 곳 = 카드 i(0~) / 뒤로(KNIVES.length) / 없음(null)
+const shopTarget = (x, y) => { const L = shopLayout(), i = L.cards.findIndex(c => hit(c, x, y)); return i >= 0 ? i : hit(L.back, x, y) ? KNIVES.length : null; };
+let shopPress = null;
 function endPointer(e) {
+  if (shopPress && shopPress.id === e.pointerId) { // 같은 카드 위에서 거의 안 움직이고 뗐을 때만 구매·장착·뒤로
+    const p = shopPress; shopPress = null;
+    if (e.type === 'pointerup' && game.state === 'shop' && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 12 * S && shopTarget(e.clientX, e.clientY) === p.t) shopAct(p.t);
+  }
   pointers.delete(e.pointerId);
   if (twist && pointers.size < 2) { twist = null; snapAngle(); }
   if (sliderDrag && sliderDrag.id === e.pointerId) { sliderDrag = null; snapAngle(); }
@@ -1936,6 +2213,14 @@ addEventListener('keydown', e => {
   const deg = Math.PI / 180, wasKbd = game.kbd;
   game.kbd = true;
   if (!e.repeat && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') && skipCam()) { e.preventDefault(); return; }
+  if (game.state === 'shop') { // 상점: ↑↓/Tab 선택(칼 4개 + 뒤로), Enter/Space 실행, Esc 뒤로
+    const n = KNIVES.length + 1, sh = game.shop;
+    if (e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'Tab') { e.preventDefault(); if (wasKbd) { sh.sel = (sh.sel + (e.code === 'ArrowUp' ? n - 1 : 1)) % n; sh.confirm = -1; } }
+    else if (e.repeat) e.preventDefault();
+    else if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); audioInit(); shopAct(sh.sel); }
+    else if (e.code === 'Escape' || e.code === 'KeyS') closeShop();
+    return;
+  }
   if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
     e.preventDefault();
     if (game.state === 'aim') moveKnife((e.code === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 8 : 0.5) * S);
@@ -1943,9 +2228,11 @@ addEventListener('keydown', e => {
     if (canAim()) rotateKnife(knife.phi + (e.code === 'KeyQ' ? -1 : 1) * (e.shiftKey ? 5 : 1) * deg);
   } else if ((e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'Tab') && (game.state === 'title' || game.state === 'over')) {
     // 타이틀/게임 오버: 위아래(또는 Tab)로 버튼 선택 → Enter/Space로 실행
-    e.preventDefault(); if (wasKbd) game.sel = game.sel ? 0 : 1; // 첫 키는 선택 표시만
-  } else if (e.repeat && (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyP' || e.code === 'Escape')) {
+    e.preventDefault(); if (wasKbd) game.sel = (game.sel + (e.code === 'ArrowUp' ? 2 : 1)) % 3; // 첫 키는 선택 표시만. 0=시작 1=연습 2=상점
+  } else if (e.repeat && (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyP' || e.code === 'KeyS' || e.code === 'Escape')) {
     e.preventDefault(); // 꾹 누른 키의 자동 반복으로 시작→자르기→다음 판이 연달아 일어나지 않게 (조준 키는 반복 허용)
+  } else if (e.code === 'KeyS' && (game.state === 'title' || (game.state === 'over' && game.over.t > 0.6))) {
+    openShop();
   } else if (e.code === 'KeyP' && (game.state === 'title' || (game.state === 'over' && game.over.t > 0.6))) {
     audioInit(); startGame('practice'); // 연습 모드 바로가기
   } else if (e.code === 'Escape' && game.mode === 'practice' && game.state !== 'title' && game.state !== 'chop') {
@@ -1954,7 +2241,8 @@ addEventListener('keydown', e => {
     e.preventDefault();
     audioInit();
     const pick = game.sel ? 'practice' : 'challenge';
-    if (game.state === 'title') startGame(pick);
+    if ((game.state === 'title' || (game.state === 'over' && game.over.t > 0.6)) && game.sel === 2) openShop();
+    else if (game.state === 'title') startGame(pick);
     else if (game.state === 'over') { if (game.over.t > 0.6) startGame(pick); }
     else if (game.state === 'result') { if (result.t > 0.5) advance(); }
     else chop();

@@ -56,6 +56,10 @@
 - 판정: PERFECT ≤0.3%p, GREAT ≤1, GOOD ≤2.5, 아쉽다 ≤5. 콤보는 GREAT 이상.
 - 점수: 등급과 별개로 오차 연속값 `cutScore(diff)` = 1000×(1−diff/5)² (0.3→884, 1→640) × `comboMult`(1+0.25(n−1), 최대 ×3). `nearMiss`가 바로 위 등급까지 남은 오차가 작으면 배지 둘째 줄을 "GREAT까지 0.11%p!"로. 기록 배너(`drawBanners`): 🏆 음식별 최소 오차 갱신(`stats.foodBest`, 처음 자른 음식은 기록만), 👑 이번 게임에서 이전 최고 점수 첫 돌파 1회. HUD 점수는 `shownScore`로 카운트업.
 - 모드: 타이틀 [도전 모드]/[연습 모드](`titleBtns`). 연습 = 목숨·시간·단계 없음, 최고 점수 안 바뀜, 우상단 '메뉴'로 타이틀(`toTitle`). 도전 = 목숨 `LIVES_MAX`(3): 목표 대비 오차 > `LIFE_LOSS_DIFF`(2.5%p) 또는 시간 초과면 −1, PERFECT +1(최대 3). 0이면 결과 탭(`advance`) → `gameOver()` → `state 'over'`(`drawOver`, `overBtns`). 단계 `STAGES`(판 수 `from` 기준, `stageFor`/`curStage`): 판 시작 각도 `start`(`nextRound`): 1~10판 `zero`=매 판 0°로 리셋+0° 자동 맞춤(`snapAngle`), 10초 / 11~ `tilt`=±10~30° 무작위로 기울어진 채 시작, 직접 돌려 맞춤, 7초 / 21~ `lock`=±15~60° 무작위 + 돌리기 금지(`rotateKnife`·`snapAngle`가 무시, 슬라이더 흐리게+🔒) / 31~·41~도 `tilt`. 연습은 `keep`(직전 각도 유지) / 31~ 물체 좌우 이동+살짝 회전(`food.move`, 칼 범위 `dMax`도 그만큼 넓힘) / 41~ 목표 비율 40·30 + 5초. 목표 비율 판정은 `targetDiff`(어느 쪽이 작은 조각이든 가까운 목표 기준, `result.goal`이 비율 바 기준선).
+- 동전(`stats.coins`, 스킨용 영구 재화, DESIGN.md 런 안 '코인'과 별개): 도전 모드만. `cutCoins`(등급 100/30/10 + 50.00 컷 +200 + GREAT 이상 남은 초×5, 피버 ×2)를 `impact`에서 바로 저장, 게임 오버 때 점수×1%. 피버 = `inFever()`(콤보 배수 최대 ×3) → 판정·시간은 그대로, 연출(`feverShown`, `drawFeverEdge`, 칼 불씨)과 동전 배수만. 동전 아이콘은 이모지 대신 `coinIcon`/`coinText`.
+- 칼 상점(`KNIVES`, `state 'shop'`, `openShop`/`shopAct`/`closeShop`): 칼 = 장점+대가 사이드그레이드(`fx`: time/score/perfect/comboMax/coin/lives). 칼 효과는 반드시 헬퍼로 읽기: 등급 `gradeFor(diff)`(`GRADES.find(gr => diff <= gr.max)` 직접 쓰면 사시미칼 무시), `perfectMax`/`gradeMax`/`comboCap`/`livesMax`/`stageTime`/`scoreMul`/`coinMul`. `stats.knives`(보유, 'basic' 항상)·`stats.knife`(장착)·`stats.bestKnife`. 게임 속 칼 = 원본 칼 이미지에 `look`(날/손잡이 덧칠, `bw` 날 폭) → `knifeSkin` 캐시. 상점 아이콘 `assets/knife/game/icon_<id>.png`(없으면 `drawKnifeIcon` 코드 그림).
+- 여러 탭: 저장은 `game.stats` 전체를 덮어쓰므로 `storage` 이벤트에서 다른 탭 저장을 `loadStats()`로 다시 받아 둔다(안 하면 다른 탭에서 산 칼·동전이 사라짐). `saveStats`는 보유 칼만 저장본과 합집합. 동전처럼 늘었다 줄었다 하는 값은 이벤트 수신에 의존(같은 순간 두 탭 저장은 마지막이 이김).
+- 상점 입력은 `pointerdown`에서 대상만 기억(`shopPress`)하고 `pointerup` 때 같은 대상·12S 미만 이동이면 실행 → 끌어서 취소 가능. 테스트 하네스는 캔버스 리스너를 `__on['cv:<type>']`에 모음.
 - 저장(`banddeng_v2` 키, `stats.v`=`STATS_V`): 버전이 다르면 `bestScore`만 초기화(v3에서 판당 최대 100→1000점이라 비교 불가). 나머지 기록은 유지.
 
 ## 함정
@@ -86,7 +90,8 @@
 - 3단계 움직임(`setupMove`)은 음식을 새로 만들 때마다 다시 걸어야 함: `nextRound`와 resize 핸들러(화면 회전 시 음식 재생성) 둘 다. 하나라도 빠지면 그 판은 멈춘 물체가 됨.
 - 제한시간은 `update`의 3번째 인자 `wdt`(실제 경과, 상한 1초)로 깎는다. `dt`/`rdt`는 프레임당 0.05초 상한이라 20FPS 아래에선 시간이 늦게 감(10FPS면 10초가 20초). 탭이 숨겨졌다 돌아오면 `visibilitychange`에서 `last`를 다시 잡아 그 사이는 빼줌(=일시정지).
 - 기록(`foodBest`, `bestDiff`)은 반올림 없이 원값 저장·비교. 반올림해 저장하면 더 나쁜 오차가 신기록 배너를 띄움.
-- 키보드: Enter/Space/P/Esc는 `e.repeat`면 무시(꾹 누르면 시작→자르기→다음 판이 연달아 일어나 목숨이 깎임), 화살표·Q/E는 반복 허용. 타이틀/게임 오버 ↑↓·Tab 선택(`game.sel`, 첫 키는 선택 표시만) + Enter/Space, P=연습, 연습 중 Esc=타이틀. 포인터를 쓰면 `game.kbd` 꺼져 선택 테두리 숨김.
+- 키보드: Enter/Space/P/S/Esc는 `e.repeat`면 무시(꾹 누르면 시작→자르기→다음 판이 연달아 일어나 목숨이 깎임), 화살표·Q/E는 반복 허용. 타이틀/게임 오버 ↑↓·Tab 선택(`game.sel`, 첫 키는 선택 표시만) + Enter/Space, P=연습, 연습 중 Esc=타이틀. 포인터를 쓰면 `game.kbd` 꺼져 선택 테두리 숨김.
+- `run.sh`는 실행 전후 작업 폴더 전체 해시를 비교하므로 **이미지 생성이 도는 동안 프로젝트 파일을 고치면(캡처 `.shots/` 포함) 그 생성이 실패 처리**된다. 생성 중 코드 작업은 스크래치패드 복사본에서 하고 끝난 뒤 옮길 것. 같은 이유로 생성 여러 개를 병렬로 돌리지 말고 순서대로.
 - `run.sh` 참고 이미지(`--ref`)와 `-i` 인자는 배열(`REFS`, `IMG_ARGS`)로: 문자열로 이어 붙이면 경로 공백에서 쪼개짐. 빈 배열은 `${A[@]+"${A[@]}"}`로 펼침(bash 3.2 `set -u`). 백업 후부터 게시 완료까지 INT/TERM/HUP 트랩(`on_interrupt`)이 최종 경로를 전부 실행 전 상태로 되돌림.
 - 도전 모드 타이머는 도마 위쪽 안(`board.y0+22S`)에 그림. HUD 2번째 줄은 콤보(배수 글자가 길어짐)·하트가 차지해 겹침.
 - 칼을 내리는 중(`state 'chop'`)엔 resize 핸들러가 음식을 다시 만들지 않고 `remapChop`으로 음식·칼선(`knife.cut`)·캠 초점을 옛 도마→새 도마로 균일 배율 이동(면적 비율=판정 그대로, 좁아진 화면 밖으로 안 나감). 내리는 동안 칼 그림은 `knife.cut` 기준(`drawKnifeAll`), `chop()`이 진행 중 드래그·슬라이더·비틀기를 끊음 → 키로 자를 때 화면 칼과 판정 칼이 어긋나지 않음. `startGame`은 칼 상태(`phase`/`h`)와 캠을 초기화.
