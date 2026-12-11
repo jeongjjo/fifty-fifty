@@ -348,9 +348,9 @@ eq('다른 탭 구매 → storage 이벤트로 받아 둠 → 이 탭 음소거 
   (__on.storage || []).forEach(f => f({ key: 'banddeng_v2' }));
   game.muted = game.stats.muted = true; saveStats();
   const sv = JSON.parse(localStorage.getItem('banddeng_v2')); return [sv.coins, sv.knives, sv.muted, game.stats.knife]; })()`), [100, ['basic', 'cleaver'], true, 'cleaver']);
-eq('이벤트 전에 저장이 겹쳐도 산 칼은 합쳐서 유지', tb.run(`(() => {
+eq('이벤트 전에 이 탭이 기록을 바꿔도(장착) 다른 탭에서 산 칼 유지', tb.run(`(() => {
   localStorage.setItem('banddeng_v2', JSON.stringify({ v: 3, coins: 0, knives: ['basic', 'cleaver', 'gold'], knife: 'gold' }));
-  saveStats(); return JSON.parse(localStorage.getItem('banddeng_v2')).knives; })()`), ['basic', 'cleaver', 'gold']);
+  toTitle(); openShop(); shopAct(1); const sv = JSON.parse(localStorage.getItem('banddeng_v2')); closeShop(); return [sv.knives, sv.knife]; })()`), [['basic', 'cleaver', 'gold'], 'cleaver']);
 // 리뷰 회귀(3차): 상점은 뗄 때 실행 → 누른 채 카드 밖으로 끌면 취소
 const tp = load(JSON.stringify({ v: 3, coins: 600 }));
 tp.run(`globalThis.tap = (x, y, x2 = x, y2 = y) => { const ev = (type, cx, cy) => ({ type, pointerId: 1, clientX: cx, clientY: cy, preventDefault() {} });
@@ -360,6 +360,31 @@ eq('구매? 상태에서 누른 채 밖으로 끌면 안 삼', tp.run(`(() => { 
   tap(c.x + 20, c.y + 20, c.x + 20, c.y + c.h + 60); return [cf, game.stats.coins, game.stats.knives.length]; })()`), [1, 600, 1]);
 eq('같은 카드에서 누르고 떼면 구매', tp.run(`(() => { const c = shopLayout().cards[1]; tap(c.x + 20, c.y + 20); return [game.stats.coins, game.stats.knife]; })()`), [100, 'cleaver']);
 eq('뒤로 버튼도 뗄 때', tp.run(`(() => { const b = shopLayout().back; tap(b.x + 10, b.y + 10); return game.state; })()`), 'title');
+
+// 적대적 리뷰 회귀: 다른 탭 저장 직후 이벤트 수신 전에 이 탭이 저장해도 동전이 되살아나거나 사라지지 않음
+const tx = load(JSON.stringify({ v: 3, coins: 600 }));
+eq('다른 탭 구매(600→100) 직후 이벤트 없이 음소거 저장 → 잔액 100 유지', tx.run(`(() => {
+  localStorage.setItem('banddeng_v2', JSON.stringify({ v: 3, coins: 100, knives: ['basic', 'cleaver'], knife: 'cleaver' })); // B 탭이 씀 (이 탭엔 이벤트 아직)
+  __on['cv:pointerdown'].forEach(f => f({ type: 'pointerdown', pointerId: 9, clientX: soundBtn().x, clientY: soundBtn().y, preventDefault() {} }));
+  const sv = JSON.parse(localStorage.getItem('banddeng_v2')); return [sv.coins, sv.knives, sv.muted]; })()`), [100, ['basic', 'cleaver'], true]);
+eq('두 탭 적립: 다른 탭이 +300 저장한 뒤 이 탭이 자르면 그 위에 더함', tx.run(`(() => {
+  startGame('challenge'); for (let i = 0; i < 60 && game.state !== 'aim'; i++) update(1/60, 1/60);
+  let bd = 0, be = 1e9; for (let d = -knife.dMax; d <= knife.dMax; d += 0.02) { const cb = cutBody(food, knifeFrame(d, knife.phi)); if (!cb) continue; const e = Math.abs(Math.abs(cb.aL / (cb.aL + cb.aR) * 100 - 50) - 2); if (e < be) { be = e; bd = d; } }
+  knife.d = bd; chop();
+  const o = JSON.parse(localStorage.getItem('banddeng_v2')); o.coins += 300; localStorage.setItem('banddeng_v2', JSON.stringify(o)); // B 탭 적립
+  for (let i = 0; i < 300 && game.state !== 'result'; i++) update(1/60, 1/60);
+  return JSON.parse(localStorage.getItem('banddeng_v2')).coins; })()`), 100 + 300 + 10); // GOOD 10개 (동전엔 중식도 점수 배수 없음)
+eq('다른 탭에서 산 칼을 이 탭 상점이 또 팔지 않음 (최신 잔액으로 확인)', tx.run(`(() => {
+  toTitle(); openShop(); const o = JSON.parse(localStorage.getItem('banddeng_v2')); o.coins = 2000; o.knives = ['basic', 'cleaver', 'sashimi']; localStorage.setItem('banddeng_v2', JSON.stringify(o));
+  shopAct(2); return [game.stats.coins, game.stats.knife, game.shop.confirm]; })()`), [2000, 'sashimi', -1]);
+// 적대적 리뷰 회귀: 진행 중 게임의 칼은 시작 때 고정 (다른 탭에서 장착 바꿔도 목숨·배수 안 섞임)
+const lk = load(JSON.stringify({ v: 3, coins: 0, knives: ['gold'], knife: 'basic' }));
+eq('도전 중 다른 탭이 황금칼 장착 → 이번 게임은 기본 식칼 그대로, 다음 게임부터 황금칼', lk.run(`(() => {
+  startGame('challenge'); const l0 = game.lives;
+  localStorage.setItem('banddeng_v2', JSON.stringify(Object.assign({}, game.stats, { knife: 'gold' }))); __on.storage.forEach(f => f({ key: 'banddeng_v2' }));
+  const during = [knifeDef().id, coinMul(), livesMax()];
+  game.lives = 0; gameOver(); const over = knifeDef().id; toTitle(); const title = knifeDef().id; startGame('challenge');
+  return [l0, during, over, title, game.lives, knifeDef().id]; })()`), [3, ['basic', 1, 3], 'basic', 'gold', 2, 'gold']);
 
 console.log(fails ? `\n${fails} FAIL` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

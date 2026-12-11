@@ -665,7 +665,9 @@ const KNIVES = [
     look: { blade: 'rgba(255,196,30,0.62)', handle: 'rgba(170,16,30,0.6)' }, icon: 'assets/knife/game/icon_gold.png', draw: { blade: '#ffca28', handle: '#a3141f', shape: 'chef' } },
 ];
 for (const k of KNIVES) loadTex('icon_' + k.id, k.icon);
-const knifeDef = () => KNIVES.find(k => k.id === game.stats.knife) || KNIVES[0];
+// 지금 효과를 내는 칼: 게임 중(결과·게임 오버 포함)엔 startGame 때 고정한 game.runKnife, 타이틀·상점에선 장착 칼.
+// 다른 탭에서 장착을 바꿔도 진행 중인 판의 목숨·배수가 섞이지 않게 (다음 게임부터 반영)
+const knifeDef = () => { const id = game.runKnife && game.state !== 'title' && game.state !== 'shop' ? game.runKnife : game.stats.knife; return KNIVES.find(k => k.id === id) || KNIVES[0]; };
 const kfx = () => knifeDef().fx;
 const perfectMax = () => kfx().perfect || GRADES[0].max;
 const gradeMax = i => i === 0 ? perfectMax() : GRADES[i].max;
@@ -701,7 +703,7 @@ function targetDiff(leftPct, T) {
 }
 const MISS = { name: '빗나감', color: '#ff8a80', pal: ['#ffd6d1', '#ff6d60', '#d3281d'], line: '#4f0c07', burst: null };
 const game = { state: 'title', mode: 'practice', score: 0, shownScore: 0, combo: 0, time: 0, timer: 0, muted: false, stats: loadStats(), bestAtStart: 0, bestBroken: false,
-  lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, run: null, over: null, sel: 0, kbd: false, shop: null };
+  lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, run: null, over: null, sel: 0, kbd: false, shop: null, runKnife: null };
 game.muted = !!game.stats.muted;
 let food = null, lastDef = null, result = null, slash = null;
 let halves = [], drops = [], stains = [], bits = [], sparks = [], texts = [];
@@ -771,16 +773,17 @@ function loadStats() {
     return o;
   } catch (e) { return base(); }
 }
-function saveStats() {
-  try {
-    // 다른 탭에서 산 칼은 잃지 않게 보유 목록은 합집합 (동전·나머지는 storage 이벤트로 이미 최신을 받아 둔 상태)
-    const cur = JSON.parse(localStorage.getItem('banddeng_v2') || 'null');
-    if (cur && Array.isArray(cur.knives)) for (const id of cur.knives) if (!game.stats.knives.includes(id) && KNIVES.some(k => k.id === id)) game.stats.knives.push(id);
-  } catch (e) { /* 깨진 저장값 무시 */ }
-  try { localStorage.setItem('banddeng_v2', JSON.stringify(game.stats)); } catch (e) { /* 저장 불가 환경 무시 */ }
+// 여러 탭 대비 읽기-수정-쓰기: 기록을 바꾸는 곳(impact·gameOver·shopAct·음소거·startGame)은 바꾸기 직전에 syncStats()로
+// 저장소 최신값을 받아 그 위에 변경(동전 ±, 구매, 장착…)을 얹은 뒤 같은 동기 블록에서 saveStats(). 그래서 다른 탭이 방금 저장한
+// 동전·구매를 이 탭의 오래된 메모리로 덮어쓰지 않음(storage 이벤트가 늦게 와도). 저장소를 못 읽으면(사생활 모드 등) 메모리 그대로.
+function syncStats() {
+  let raw = null;
+  try { raw = localStorage.getItem('banddeng_v2'); } catch (e) { /* 저장소 없음 */ }
+  if (raw) game.stats = loadStats();
 }
-// 같은 브라우저 다른 탭이 저장하면(동전 획득·칼 구매·음소거) 이 탭의 기록을 그 값으로 갈아끼움.
-// 안 하면 이 탭이 다음에 저장할 때 오래된 game.stats 전체로 덮어써 다른 탭의 구매·동전이 사라짐. storage 이벤트는 쓴 탭 말고 다른 탭에서만 옴.
+function saveStats() { try { localStorage.setItem('banddeng_v2', JSON.stringify(game.stats)); } catch (e) { /* 저장 불가 환경 무시 */ } }
+// 같은 브라우저 다른 탭이 저장하면(동전 획득·칼 구매·음소거) 화면 표시용으로 바로 갈아끼움 (저장 안전성은 syncStats가 담당).
+// storage 이벤트는 쓴 탭 말고 다른 탭에서만 옴.
 addEventListener('storage', e => {
   if (e.key !== 'banddeng_v2') return;
   game.stats = loadStats(); game.muted = !!game.stats.muted;
@@ -838,6 +841,7 @@ function aimKnife(f) {
 }
 
 function startGame(mode = 'challenge') {
+  syncStats(); game.runKnife = game.stats.knife; // 이번 게임 칼 고정 (목숨 수도 이 칼 기준)
   Object.assign(game, { mode, score: 0, shownScore: 0, combo: 0, bestAtStart: game.stats.bestScore || 0, bestBroken: false,
     lives: livesMax(), round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, over: null,
     run: { perfects: 0, bestDiff: null, bestFood: null, coins: 0 } });
@@ -896,6 +900,7 @@ function openShop() {
   game.shop = { from: game.state, sel: Math.max(0, KNIVES.findIndex(k => k.id === game.stats.knife)), confirm: -1, msg: null, shake: null, t: 0 }; game.state = 'shop'; }
 function closeShop() { game.state = game.shop.from; game.sel = 0; game.shop = null; }
 function shopAct(i) {
+  syncStats(); // 다른 탭에서 쓴 동전·산 칼을 반영한 최신 잔액으로 확인·차감
   const sh = game.shop, st = game.stats;
   if (i >= KNIVES.length) { closeShop(); return; }
   const k = KNIVES[i]; sh.sel = i;
@@ -910,6 +915,7 @@ function shopAct(i) {
   sfxNotes([784, 988, 1319, 1568]); vibrate([20, 30, 40]);
 }
 function gameOver() {
+  syncStats();
   const st = game.stats, r = game.run;
   st.bestRound = Math.max(st.bestRound || 0, game.round);
   const bonus = Math.round(game.score * COIN.scoreRate * coinMul()); // 점수 정산 (황금칼 배수 포함)
@@ -948,6 +954,7 @@ function snapAngle() { // 0° 근처면 딱 맞춰줌 (도전 2단계부터는 �
 
 // 칼이 도마에 닿는 순간: 자르기 + 판정 + 연출
 function impact() {
+  syncStats(); // 이 판의 기록·동전은 저장소 최신값 위에 더함
   const F = knife.cut, f = food, def = f.def;
   const cut = cutBody(f, F);
   const uC = (f.x - F.px) * F.c + (f.y - F.py) * F.s; // 물체 중심이 칼의 어느 쪽인지
@@ -2156,7 +2163,7 @@ cv.addEventListener('pointerdown', e => {
   if (pointers.size > 1) return;
   const sb = soundBtn();
   if (Math.hypot(e.clientX - sb.x, e.clientY - sb.y) < sb.r + 8 * S) {
-    game.muted = game.stats.muted = !game.muted; saveStats(); return;
+    syncStats(); game.muted = game.stats.muted = !game.muted; saveStats(); return;
   }
   const px = e.clientX, py = e.clientY;
   if (game.state === 'shop') { const t = shopTarget(px, py); shopPress = t == null ? null : { id: e.pointerId, t, x: px, y: py }; return; } // 실행은 뗄 때 (끌어서 취소 가능)
