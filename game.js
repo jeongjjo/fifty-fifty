@@ -13,7 +13,7 @@ const FONT_FUN = "'Jua', " + FONT;
 // 캔버스만 쓰면 웹폰트 다운로드가 늦게 시작됨 → 미리 요청(비동기, 실패해도 무시). 받기 전 프레임은 시스템 글꼴
 // index.html의 글꼴 시트는 비동기(media=print→all)라 @font-face 등록이 늦을 수 있어 받아질 때까지 1초 간격 재시도(최대 15회).
 // Jua는 한글이라 unicode-range 조각 수십 개로 나뉨 → 텍스트 없이 load/check하면 공백 조각만 봄. 게임에 쓰는 글자로 요청.
-const FUN_GLYPHS = '0123456789.,:%+°× PERFECTGOD!빗나감아쉽다최고점수콤보각도탭해서다음식빵반띵위에보고정확히으로동전피버끝보유너스끊김때까지칼상장착중구매기본식도사시미황금뒤로필요해번더누르면균형잡힌제한간판정개목숨＋－→';
+const FUN_GLYPHS = '0123456789.,:%+°× PERFECTGOD!빗나감아쉽다최고점수콤보각도탭해서다음식빵반띵위에보고정확히으로동전피버끝보유너스끊김때까지칼상장착중구매기본식도사시미황금뒤로필요해번더누르면균형잡힌제한간판정개목숨＋－→다른탭에서플레이이하기';
 // 주의: fonts.check()는 그 이름의 @font-face가 아직 등록 안 됐어도 true(대체 글꼴로 그릴 수 있음)를 준다 → 등록 여부를 먼저 본다.
 (function preloadFunFont(n) {
   try {
@@ -703,7 +703,7 @@ function targetDiff(leftPct, T) {
 }
 const MISS = { name: '빗나감', color: '#ff8a80', pal: ['#ffd6d1', '#ff6d60', '#d3281d'], line: '#4f0c07', burst: null };
 const game = { state: 'title', mode: 'practice', score: 0, shownScore: 0, combo: 0, time: 0, timer: 0, muted: false, stats: loadStats(), bestAtStart: 0, bestBroken: false,
-  lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, run: null, over: null, sel: 0, kbd: false, shop: null, runKnife: null };
+  lives: LIVES_MAX, round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, run: null, over: null, sel: 0, kbd: false, shop: null, runKnife: null, blocked: false };
 game.muted = !!game.stats.muted;
 let food = null, lastDef = null, result = null, slash = null;
 let halves = [], drops = [], stains = [], bits = [], sparks = [], texts = [];
@@ -773,22 +773,76 @@ function loadStats() {
     return o;
   } catch (e) { return base(); }
 }
-// 여러 탭 대비 읽기-수정-쓰기: 기록을 바꾸는 곳(impact·gameOver·shopAct·음소거·startGame)은 바꾸기 직전에 syncStats()로
-// 저장소 최신값을 받아 그 위에 변경(동전 ±, 구매, 장착…)을 얹은 뒤 같은 동기 블록에서 saveStats(). 그래서 다른 탭이 방금 저장한
-// 동전·구매를 이 탭의 오래된 메모리로 덮어쓰지 않음(storage 이벤트가 늦게 와도). 저장소를 못 읽으면(사생활 모드 등) 메모리 그대로.
-function syncStats() {
-  let raw = null;
-  try { raw = localStorage.getItem('banddeng_v2'); } catch (e) { /* 저장소 없음 */ }
-  if (raw) game.stats = loadStats();
+// 저장 실패(용량 초과 등)여도 메모리의 기록은 그대로 두고 다음 저장 때 다시 씀. 성공 여부를 돌려줌(구매 안내용)
+function saveStats() {
+  if (game.blocked) return false; // 다른 탭이 플레이 중이면 쓰지 않음 (그 탭의 저장을 덮어쓰지 않게)
+  try { localStorage.setItem('banddeng_v2', JSON.stringify(game.stats)); return true; } catch (e) { return false; }
 }
-function saveStats() { try { localStorage.setItem('banddeng_v2', JSON.stringify(game.stats)); } catch (e) { /* 저장 불가 환경 무시 */ } }
-// 같은 브라우저 다른 탭이 저장하면(동전 획득·칼 구매·음소거) 화면 표시용으로 바로 갈아끼움 (저장 안전성은 syncStats가 담당).
-// storage 이벤트는 쓴 탭 말고 다른 탭에서만 옴.
+// ===== 한 번에 한 탭만 플레이 =====
+// 탭마다 게임이 따로 돌며 같은 저장값을 통째로 덮어쓰므로, 두 탭에서 하면 한쪽의 동전·구매가 사라진다.
+// Web Locks로 먼저 연 탭만 플레이(잠금을 쥐고 놓지 않음), 나머지는 '다른 탭에서 플레이 중' 화면 + [이 탭에서 하기].
+// [이 탭에서 하기] = 넘겨받기: 줄을 선 뒤 BroadcastChannel로 '놓아줘'를 보냄 → 플레이 중 탭이 먼저 멈추고(저장 중단) 잠금을 놓음
+//  → 이 탭이 잠금을 얻고 최신 저장값을 읽음. steal로 바로 빼앗으면 이전 탭은 거부 통지를 처리할 때까지 계속 저장할 수 있어
+//  이 탭이 읽은 뒤의 구매·동전이 덮어써짐. 응답이 없으면(멈춘 탭) TAKE_WAIT 뒤에야 steal.
+// 빼앗긴 탭은 다시 대기 → 앞 탭이 닫히면 자동으로 이어받음. 잠금을 얻을 때마다 저장값을 새로 읽어 다른 탭이 쓴 기록을 반영.
+// Web Locks 미지원 브라우저는 제한 없이 동작하되, 다른 탭이 저장하면(storage 이벤트) 메모리 기록을 그 값으로 갱신.
+const PLAY_LOCK = 'banddeng-play', TAKE_WAIT = 1500, TAB_ID = Math.random().toString(36).slice(2);
+const tabLocks = () => { try { return navigator.locks && navigator.locks.request ? navigator.locks : null; } catch (e) { return null; } };
+let tabWait = null;    // 줄 서 있는 대기 요청 취소용 (가져오기 전에 취소해야 내 옛 대기 요청이 다른 탭 앞에 남지 않음)
+let tabRelease = null; // 쥐고 있는 잠금을 놓는 함수
+let tabYield = null;   // 넘겨받으려는 다른 탭 { id, until }: 그동안 잠금을 얻어도 바로 양보
+let takeTimer = null;  // 넘겨받기 응답 대기 (시간 넘으면 steal)
+let tabBus;
+function bus() {
+  if (tabBus === undefined) {
+    tabBus = null;
+    try { if (typeof BroadcastChannel === 'function') { tabBus = new BroadcastChannel(PLAY_LOCK); tabBus.onmessage = e => onTabMsg(e.data); } } catch (e) { tabBus = null; }
+  }
+  return tabBus;
+}
+function onTabMsg(m) {
+  if (!m || !m.take || m.take === TAB_ID) return;
+  tabYield = { id: m.take, until: Date.now() + TAKE_WAIT * 2 };
+  if (tabRelease) { const r = tabRelease; tabRelease = null; loseTab(); r(); } // 먼저 멈추고(저장 중단) 놓음
+}
+function takeTab() {
+  if (tabYield && tabYield.id !== TAB_ID && tabYield.until > Date.now()) { loseTab(); return; } // 넘겨받으려는 탭이 있으면 바로 양보
+  tabYield = null; if (takeTimer) { clearTimeout(takeTimer); takeTimer = null; }
+  game.blocked = false; game.stats = loadStats(); game.muted = !!game.stats.muted; last = performance.now();
+  return new Promise(res => { tabRelease = res; }); // 탭이 닫히거나 넘겨줄 때까지 쥐고 있음
+}
+function loseTab() {
+  game.blocked = true; drag = sliderDrag = twist = null; tabRelease = null;
+  const L = tabLocks(); if (!L) return;
+  const ac = typeof AbortController === 'function' ? new AbortController() : null; tabWait = ac;
+  L.request(PLAY_LOCK, ac ? { signal: ac.signal } : {}, takeTab).catch(() => { if (!(ac && ac.signal.aborted)) loseTab(); }); // 줄 서서 기다림
+}
+function claimTab() {
+  const L = tabLocks(); if (!L) return;
+  bus(); // 다른 탭의 넘겨받기 요청을 들으려면 플레이 중에도 열어 둬야 함
+  L.request(PLAY_LOCK, { ifAvailable: true }, lock => { if (lock) return takeTab(); loseTab(); }).catch(loseTab);
+}
+function stealTab() {
+  const L = tabLocks(); if (!L || !game.blocked || takeTimer) return;
+  tabYield = null;
+  if (tabWait) { tabWait.abort(); tabWait = null; }
+  const steal = () => { // 응답 없는 탭(멈춤 등)에서만: 바로 빼앗음
+    takeTimer = null; if (!game.blocked) return;
+    if (tabWait) { tabWait.abort(); tabWait = null; }
+    L.request(PLAY_LOCK, { steal: true }, takeTab).catch(loseTab);
+  };
+  const b = bus(); if (!b) return steal();
+  const ac = typeof AbortController === 'function' ? new AbortController() : null; tabWait = ac;
+  L.request(PLAY_LOCK, ac ? { signal: ac.signal } : {}, takeTab).catch(() => { if (!(ac && ac.signal.aborted)) loseTab(); }); // 먼저 줄을 서고
+  b.postMessage({ take: TAB_ID }); // 놓아달라고 알림
+  takeTimer = setTimeout(steal, TAKE_WAIT);
+}
+// Web Locks 미지원: 탭이 여러 개 돌 수 있으니 다른 탭이 저장한 값을 따라감 (안 그러면 이 탭의 다음 저장이 그 구매를 덮어씀)
 addEventListener('storage', e => {
-  if (e.key !== 'banddeng_v2') return;
+  if (tabLocks() || (e && e.key !== 'banddeng_v2')) return;
   game.stats = loadStats(); game.muted = !!game.stats.muted;
-  if (game.over && game.over.coins) game.over.t = Math.max(game.over.t, 1.7); // 정산 카운트업은 끝난 상태로 (보유 = 실제 잔액)
 });
+const blockedBtn = () => { const w = Math.min(240 * S, W - 60 * S); return { x: (W - w) / 2, y: H / 2 + 30 * S, w, h: 56 * S }; };
 
 // 테스트용: ?food=식빵 (쉼표로 여러 개: ?food=식빵,사과, 이미지 음식만: ?food=img) → 그 음식만 나옴. 이름이 하나도 안 맞으면 전체.
 const FOOD_POOL = (() => {
@@ -841,7 +895,7 @@ function aimKnife(f) {
 }
 
 function startGame(mode = 'challenge') {
-  syncStats(); game.runKnife = game.stats.knife; // 이번 게임 칼 고정 (목숨 수도 이 칼 기준)
+  game.runKnife = game.stats.knife; // 이번 게임 칼 고정 (목숨 수도 이 칼 기준, 게임 중 장착이 바뀌어도 섞이지 않게)
   Object.assign(game, { mode, score: 0, shownScore: 0, combo: 0, bestAtStart: game.stats.bestScore || 0, bestBroken: false,
     lives: livesMax(), round: 0, stage: 0, target: 50, timedOut: false, lifeFx: null, over: null,
     run: { perfects: 0, bestDiff: null, bestFood: null, coins: 0 } });
@@ -900,7 +954,6 @@ function openShop() {
   game.shop = { from: game.state, sel: Math.max(0, KNIVES.findIndex(k => k.id === game.stats.knife)), confirm: -1, msg: null, shake: null, t: 0 }; game.state = 'shop'; }
 function closeShop() { game.state = game.shop.from; game.sel = 0; game.shop = null; }
 function shopAct(i) {
-  syncStats(); // 다른 탭에서 쓴 동전·산 칼을 반영한 최신 잔액으로 확인·차감
   const sh = game.shop, st = game.stats;
   if (i >= KNIVES.length) { closeShop(); return; }
   const k = KNIVES[i]; sh.sel = i;
@@ -910,12 +963,12 @@ function shopAct(i) {
   }
   if (st.coins < k.price) { sh.confirm = -1; sh.shake = { i, t: 0 }; sh.msg = { text: `동전 ${(k.price - st.coins).toLocaleString('en-US')}개 더 필요해`, t: 0, bad: true }; sfxNotes([300, 240]); vibrate(30); return; }
   if (sh.confirm !== i) { sh.confirm = i; sh.msg = null; sfxTick(); return; }
-  st.coins -= k.price; st.knives.push(k.id); st.knife = k.id; saveStats();
-  sh.confirm = -1; sh.msg = { text: `${k.name} 구매 · 장착!`, t: 0 }; sh.buyFx = { i, t: 0 };
+  st.coins -= k.price; st.knives.push(k.id); st.knife = k.id;
+  const saved = saveStats(); // 실패해도 이번 세션엔 유지(메모리), 다음 저장 때 다시 씀
+  sh.confirm = -1; sh.msg = saved ? { text: `${k.name} 구매 · 장착!`, t: 0 } : { text: '구매됨 · 저장 실패 (새로고침하면 사라질 수 있어)', t: 0, bad: true }; sh.buyFx = { i, t: 0 };
   sfxNotes([784, 988, 1319, 1568]); vibrate([20, 30, 40]);
 }
 function gameOver() {
-  syncStats();
   const st = game.stats, r = game.run;
   st.bestRound = Math.max(st.bestRound || 0, game.round);
   const bonus = Math.round(game.score * COIN.scoreRate * coinMul()); // 점수 정산 (황금칼 배수 포함)
@@ -954,7 +1007,6 @@ function snapAngle() { // 0° 근처면 딱 맞춰줌 (도전 2단계부터는 �
 
 // 칼이 도마에 닿는 순간: 자르기 + 판정 + 연출
 function impact() {
-  syncStats(); // 이 판의 기록·동전은 저장소 최신값 위에 더함
   const F = knife.cut, f = food, def = f.def;
   const cut = cutBody(f, F);
   const uC = (f.x - F.px) * F.c + (f.y - F.py) * F.s; // 물체 중심이 칼의 어느 쪽인지
@@ -1989,6 +2041,10 @@ function drawFeverEdge() {
   ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
 }
 function draw() {
+  drawScene();
+  if (game.blocked) { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); drawBlocked(); }
+}
+function drawScene() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.fillStyle = '#3b2314'; ctx.fillRect(0, 0, W, H);
   ctx.save(); applyCam();
@@ -2077,6 +2133,12 @@ function draw() {
   drawBanners();
   if (game.state === 'over') drawOver();
 }
+function drawBlocked() {
+  ctx.fillStyle = 'rgba(15,10,8,0.86)'; ctx.fillRect(0, 0, W, H);
+  funText('다른 탭에서 플레이 중', W / 2, H / 2 - 40 * S, 28 * S, '#ffd54f', 'center', 'rgba(70,30,5,0.95)', 0.2);
+  text('기록이 겹치지 않게 한 번에 한 탭만 플레이해', W / 2, H / 2 - 6 * S, 13 * S, '#ffe0b2', 'center', 700);
+  button(blockedBtn(), '이 탭에서 하기', true, game.kbd);
+}
 
 // ===== 사운드 (WebAudio 합성, 파일 없음) =====
 let AC = null, lastTick = 0;
@@ -2156,6 +2218,7 @@ cv.addEventListener('pointerdown', e => {
   e.preventDefault();
   audioInit();
   game.kbd = false; // 포인터를 쓰면 키보드 선택 표시 숨김
+  if (game.blocked) { if (hit(blockedBtn(), e.clientX, e.clientY)) stealTab(); return; }
   if (skipCam()) return; // 퍼펙트 캠 중 탭 = 건너뛰기
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { cv.setPointerCapture(e.pointerId); } catch (err) { /* 미지원 */ }
@@ -2163,7 +2226,7 @@ cv.addEventListener('pointerdown', e => {
   if (pointers.size > 1) return;
   const sb = soundBtn();
   if (Math.hypot(e.clientX - sb.x, e.clientY - sb.y) < sb.r + 8 * S) {
-    syncStats(); game.muted = game.stats.muted = !game.muted; saveStats(); return;
+    game.muted = game.stats.muted = !game.muted; saveStats(); return;
   }
   const px = e.clientX, py = e.clientY;
   if (game.state === 'shop') { const t = shopTarget(px, py); shopPress = t == null ? null : { id: e.pointerId, t, x: px, y: py }; return; } // 실행은 뗄 때 (끌어서 취소 가능)
@@ -2219,6 +2282,7 @@ cv.addEventListener('pointercancel', endPointer);
 addEventListener('keydown', e => {
   const deg = Math.PI / 180, wasKbd = game.kbd;
   game.kbd = true;
+  if (game.blocked) { if (!e.repeat && (e.code === 'Enter' || e.code === 'Space')) { e.preventDefault(); stealTab(); } return; }
   if (!e.repeat && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') && skipCam()) { e.preventDefault(); return; }
   if (game.state === 'shop') { // 상점: ↑↓/Tab 선택(칼 4개 + 뒤로), Enter/Space 실행, Esc 뒤로
     const n = KNIVES.length + 1, sh = game.shop;
@@ -2298,8 +2362,9 @@ function frame(now) {
   const dt = rdt * timeScale(rdt); // 퍼펙트 캠 / 타격 순간 정지 / PERFECT 슬로모션
   if (shakeT > 0) shakeT -= rdt;
   if (flash && (flash.t -= rdt) <= 0) flash = null;
-  update(dt, rdt, wdt);
+  if (!game.blocked) update(dt, rdt, wdt); // 다른 탭이 플레이 중이면 일시정지 (제한시간도 안 감)
   draw();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+claimTab(); // 한 번에 한 탭만 (위 PLAY_LOCK)

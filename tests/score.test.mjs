@@ -4,7 +4,7 @@ import fs from 'node:fs'; import vm from 'node:vm'; import { fileURLToPath } fro
 const file = fileURLToPath(new URL('../game.js', import.meta.url));
 const src = fs.readFileSync(file, 'utf8');
 
-function load(stored) {
+function load(stored, extra = {}) {
   const ctx = new Proxy({}, {
     get(t, k) {
       if (k in t) return t[k];
@@ -26,9 +26,11 @@ function load(stored) {
     navigator: { vibrate() {} },
     localStorage: { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
     getComputedStyle: () => ({ paddingTop: '0', paddingBottom: '0' }),
-    requestAnimationFrame() {}, performance: { now: () => 0 }, setTimeout, Image: class { set src(v) {} },
+    requestAnimationFrame() {}, performance: { now: () => 0 }, setTimeout, clearTimeout, Image: class { set src(v) {} },
     DOMMatrix: class {}, Math, JSON, Date, addEventListener(type, fn) { (sb.__on[type] ||= []).push(fn); }, __on: {},
   };
+  Object.assign(sb.navigator, extra.navigator || {}); if (extra.store) Object.assign(store, extra.store); if (extra.storeObj) sb.localStorage = extra.storeObj;
+  sb.AbortController = AbortController; if (extra.BroadcastChannel) sb.BroadcastChannel = extra.BroadcastChannel;
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'game.js' });
   const run = code => vm.runInContext(code, sb);
@@ -341,16 +343,6 @@ eq('정산 전 상점 구매 → 보유 = 실제 잔액', os.run(`(() => { start
 os.run('globalThis.key = (code, repeat) => __on.keydown.forEach(f => f({ code, repeat: !!repeat, shiftKey: false, preventDefault() {} }));');
 eq('S 꾹 누름: 닫은 뒤 반복으로 다시 안 열림', os.run('toTitle(); key("KeyS"); const a = game.state; key("KeyS", true); const b = game.state; key("KeyS"); key("KeyS", true); [a, b, game.state]'), ['shop', 'shop', 'title']);
 
-// 리뷰 회귀(3차): 다른 탭에서 산 칼·동전이 이 탭의 저장으로 사라지지 않음
-const tb = load(JSON.stringify({ v: 3, coins: 600 }));
-eq('다른 탭 구매 → storage 이벤트로 받아 둠 → 이 탭 음소거 저장해도 유지', tb.run(`(() => {
-  localStorage.setItem('banddeng_v2', JSON.stringify({ v: 3, coins: 100, knives: ['basic', 'cleaver'], knife: 'cleaver' }));
-  (__on.storage || []).forEach(f => f({ key: 'banddeng_v2' }));
-  game.muted = game.stats.muted = true; saveStats();
-  const sv = JSON.parse(localStorage.getItem('banddeng_v2')); return [sv.coins, sv.knives, sv.muted, game.stats.knife]; })()`), [100, ['basic', 'cleaver'], true, 'cleaver']);
-eq('이벤트 전에 이 탭이 기록을 바꿔도(장착) 다른 탭에서 산 칼 유지', tb.run(`(() => {
-  localStorage.setItem('banddeng_v2', JSON.stringify({ v: 3, coins: 0, knives: ['basic', 'cleaver', 'gold'], knife: 'gold' }));
-  toTitle(); openShop(); shopAct(1); const sv = JSON.parse(localStorage.getItem('banddeng_v2')); closeShop(); return [sv.knives, sv.knife]; })()`), [['basic', 'cleaver', 'gold'], 'cleaver']);
 // 리뷰 회귀(3차): 상점은 뗄 때 실행 → 누른 채 카드 밖으로 끌면 취소
 const tp = load(JSON.stringify({ v: 3, coins: 600 }));
 tp.run(`globalThis.tap = (x, y, x2 = x, y2 = y) => { const ev = (type, cx, cy) => ({ type, pointerId: 1, clientX: cx, clientY: cy, preventDefault() {} });
@@ -361,27 +353,96 @@ eq('구매? 상태에서 누른 채 밖으로 끌면 안 삼', tp.run(`(() => { 
 eq('같은 카드에서 누르고 떼면 구매', tp.run(`(() => { const c = shopLayout().cards[1]; tap(c.x + 20, c.y + 20); return [game.stats.coins, game.stats.knife]; })()`), [100, 'cleaver']);
 eq('뒤로 버튼도 뗄 때', tp.run(`(() => { const b = shopLayout().back; tap(b.x + 10, b.y + 10); return game.state; })()`), 'title');
 
-// 적대적 리뷰 회귀: 다른 탭 저장 직후 이벤트 수신 전에 이 탭이 저장해도 동전이 되살아나거나 사라지지 않음
-const tx = load(JSON.stringify({ v: 3, coins: 600 }));
-eq('다른 탭 구매(600→100) 직후 이벤트 없이 음소거 저장 → 잔액 100 유지', tx.run(`(() => {
-  localStorage.setItem('banddeng_v2', JSON.stringify({ v: 3, coins: 100, knives: ['basic', 'cleaver'], knife: 'cleaver' })); // B 탭이 씀 (이 탭엔 이벤트 아직)
-  __on['cv:pointerdown'].forEach(f => f({ type: 'pointerdown', pointerId: 9, clientX: soundBtn().x, clientY: soundBtn().y, preventDefault() {} }));
-  const sv = JSON.parse(localStorage.getItem('banddeng_v2')); return [sv.coins, sv.knives, sv.muted]; })()`), [100, ['basic', 'cleaver'], true]);
-eq('두 탭 적립: 다른 탭이 +300 저장한 뒤 이 탭이 자르면 그 위에 더함', tx.run(`(() => {
-  startGame('challenge'); for (let i = 0; i < 60 && game.state !== 'aim'; i++) update(1/60, 1/60);
-  let bd = 0, be = 1e9; for (let d = -knife.dMax; d <= knife.dMax; d += 0.02) { const cb = cutBody(food, knifeFrame(d, knife.phi)); if (!cb) continue; const e = Math.abs(Math.abs(cb.aL / (cb.aL + cb.aR) * 100 - 50) - 2); if (e < be) { be = e; bd = d; } }
-  knife.d = bd; chop();
-  const o = JSON.parse(localStorage.getItem('banddeng_v2')); o.coins += 300; localStorage.setItem('banddeng_v2', JSON.stringify(o)); // B 탭 적립
-  for (let i = 0; i < 300 && game.state !== 'result'; i++) update(1/60, 1/60);
-  return JSON.parse(localStorage.getItem('banddeng_v2')).coins; })()`), 100 + 300 + 10); // GOOD 10개 (동전엔 중식도 점수 배수 없음)
-eq('다른 탭에서 산 칼을 이 탭 상점이 또 팔지 않음 (최신 잔액으로 확인)', tx.run(`(() => {
-  toTitle(); openShop(); const o = JSON.parse(localStorage.getItem('banddeng_v2')); o.coins = 2000; o.knives = ['basic', 'cleaver', 'sashimi']; localStorage.setItem('banddeng_v2', JSON.stringify(o));
-  shopAct(2); return [game.stats.coins, game.stats.knife, game.shop.confirm]; })()`), [2000, 'sashimi', -1]);
-// 적대적 리뷰 회귀: 진행 중 게임의 칼은 시작 때 고정 (다른 탭에서 장착 바꿔도 목숨·배수 안 섞임)
+// ===== 한 번에 한 탭 (Web Locks) =====
+// 같은 브라우저 탭 여러 개 흉내: 잠금 관리자 + localStorage를 공유하는 게임 두 개
+function lockHub() {
+  let cur = null; const queue = [];
+  const grant = req => { cur = req; Promise.resolve().then(() => req.cb({ name: 'x' })).then(v => { if (cur === req) { cur = null; req.resolve(v); next(); } }); };
+  const next = () => { if (!cur && queue.length) grant(queue.shift()); };
+  const request = (name, opts, cb) => { if (typeof opts === 'function') { cb = opts; opts = {}; }
+    return new Promise((resolve, reject) => { const req = { cb, resolve, reject };
+      if (opts.steal) { if (cur) { const old = cur; cur = null; setTimeout(() => old.reject(Object.assign(new Error('stolen'), { name: 'AbortError' })), 0); } grant(req); }
+      else if (opts.ifAvailable && cur) Promise.resolve(cb(null)).then(resolve, reject);
+      else if (!cur) grant(req); else { queue.push(req);
+        if (opts.signal) opts.signal.addEventListener('abort', () => { const i = queue.indexOf(req); if (i >= 0) { queue.splice(i, 1); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); } }); } }); };
+  return { locks: { request }, closeHolder() { if (cur) { cur = null; next(); } } };
+}
+// 같은 이름 채널끼리 메시지 전달 (자기 자신 제외, 다음 작업 큐에서). mute = 응답 없는 탭 흉내
+function busHub() {
+  const chans = []; const hub = { muted: new Set() };
+  hub.BC = class { constructor() { chans.push(this); this.onmessage = null; }
+    postMessage(data) { for (const c of chans) if (c !== this) setTimeout(() => { if (!hub.muted.has(c) && c.onmessage) c.onmessage({ data }); }, 0); } };
+  hub.chans = chans; return hub;
+}
+const tick = () => new Promise(r => setTimeout(r, 0));
+{
+  const hub = lockHub(), data = { banddeng_v2: JSON.stringify({ v: 3, coins: 600 }) };
+  const shared = { getItem: k => (k in data ? data[k] : null), setItem: (k, v) => { data[k] = v; } };
+  const A = load(null, { navigator: { locks: hub.locks }, storeObj: shared }); await tick();
+  const B = load(null, { navigator: { locks: hub.locks }, storeObj: shared }); await tick();
+  eq('먼저 연 탭만 플레이, 나중 탭은 막힘', [A.run('game.blocked'), B.run('game.blocked')], [false, true]);
+  eq('막힌 탭은 저장 안 함 + 시간 안 감 + 입력 무시', B.run(`(() => { game.stats.coins = 99999; const ok = saveStats(); toTitle(); key = c => __on.keydown.forEach(f => f({ code: c, repeat: false, shiftKey: false, preventDefault() {} })); return [ok, JSON.parse(localStorage.getItem('banddeng_v2')).coins]; })()`), [false, 600]);
+  eq('막힌 화면 그리기', B.run('draw(); game.blocked'), true);
+  A.run(`toTitle(); openShop(); shopAct(1); shopAct(1);`);
+  eq('A에서 구매 → 저장', JSON.parse(data.banddeng_v2).coins, 100);
+  B.run(`stealTab();`); await tick(); await tick();
+  eq('(BroadcastChannel 없음 → 바로 steal) B가 [이 탭에서 하기] → B 플레이, A 막힘, B는 A의 구매를 읽어옴', [A.run('game.blocked'), B.run('game.blocked'), B.run('[game.stats.coins, game.stats.knives]')], [true, false, [100, ['basic', 'cleaver']]]);
+  eq('빼앗긴 A의 이후 동작은 저장 안 됨', A.run('game.stats.coins = 5000; saveStats()'), false);
+  eq('저장값은 B 기준 그대로', JSON.parse(data.banddeng_v2).coins, 100);
+  hub.closeHolder(); await tick(); await tick();
+  eq('B 탭을 닫으면 줄 서 있던 A가 이어받고 최신 저장값을 읽음', [A.run('game.blocked'), A.run('game.stats.coins')], [false, 100]);
+}
+// 넘겨받기: 이전 탭이 멈추고 잠금을 놓은 뒤에야 새 탭이 읽음 → 그 사이 이전 탭의 구매도 남음
+const shareStore = coins => { const data = { banddeng_v2: JSON.stringify({ v: 3, coins }) }; return { data, obj: { getItem: k => (k in data ? data[k] : null), setItem: (k, v) => { data[k] = v; } } }; };
+{
+  const hub = lockHub(), bh = busHub(), st = shareStore(600), opt = { navigator: { locks: hub.locks }, storeObj: st.obj, BroadcastChannel: bh.BC };
+  const A = load(null, opt); await tick(); const B = load(null, opt); await tick();
+  B.run('stealTab();'); await Promise.resolve(); await Promise.resolve();
+  A.run('toTitle(); openShop(); shopAct(1); shopAct(1);'); // 넘겨받기를 누른 직후, A가 통지를 처리하기 전에 구매
+  await tick(); await tick(); await tick();
+  eq('넘겨받기 직전 A의 구매가 B에 반영 (B가 A보다 먼저 읽지 않음)', [A.run('game.blocked'), B.run('game.blocked'), B.run('[game.stats.coins, game.stats.knives]')], [true, false, [100, ['basic', 'cleaver']]]);
+  B.run('game.muted = game.stats.muted = true; saveStats();');
+  eq('B의 다음 저장 뒤에도 A의 구매 유지', [JSON.parse(st.data.banddeng_v2).coins, JSON.parse(st.data.banddeng_v2).knives], [100, ['basic', 'cleaver']]);
+  eq('넘겨준 A는 저장 안 함', A.run('game.stats.coins = 5000; saveStats()'), false);
+  hub.closeHolder(); await tick(); await tick();
+  eq('B를 닫으면 A가 이어받음', A.run('game.blocked'), false);
+}
+{ // 세 탭: A 플레이, C가 먼저 줄 서 있어도 [이 탭에서 하기]를 누른 B가 가져감
+  const hub = lockHub(), bh = busHub(), st = shareStore(0), opt = { navigator: { locks: hub.locks }, storeObj: st.obj, BroadcastChannel: bh.BC };
+  const A = load(null, opt); await tick(); const C = load(null, opt); await tick(); const B = load(null, opt); await tick();
+  B.run('stealTab();'); for (let i = 0; i < 6; i++) await tick();
+  eq('세 탭: 누른 B가 플레이, A·C 대기', [A.run('game.blocked'), B.run('game.blocked'), C.run('game.blocked')], [true, false, true]);
+}
+{ // 플레이 중 탭이 응답 없으면(멈춤) 기다렸다가 빼앗음
+  const hub = lockHub(), bh = busHub(), st = shareStore(0), opt = { navigator: { locks: hub.locks }, storeObj: st.obj, BroadcastChannel: bh.BC };
+  const A = load(null, opt); await tick(); bh.muted.add(bh.chans[0]); const B = load(null, opt); await tick();
+  B.run('stealTab();'); await tick(); await tick();
+  const before = B.run('game.blocked');
+  await new Promise(r => setTimeout(r, B.run('TAKE_WAIT') + 50)); await tick(); await tick();
+  eq('응답 없는 탭: 기다리는 동안은 막힘, 시간 지나면 빼앗음', [before, B.run('game.blocked'), A.run('game.blocked')], [true, false, true]);
+}
+eq('Web Locks 미지원 브라우저 = 제한 없음', load(null).run('game.blocked'), false);
+{ // Web Locks 미지원: 한 탭의 구매 뒤 다른 탭이 음소거를 저장해도 구매가 남음 (storage 이벤트로 따라감)
+  const st = shareStore(600), A = load(null, { storeObj: st.obj }), B = load(null, { storeObj: st.obj });
+  A.run('toTitle(); openShop(); shopAct(1); shopAct(1);');
+  B.run(`__on.storage.forEach(f => f({ key: 'banddeng_v2' })); game.muted = game.stats.muted = true; saveStats();`);
+  const d = JSON.parse(st.data.banddeng_v2);
+  eq('잠금 없는 두 탭: A 구매 → B 음소거 저장 → 구매 유지', [d.coins, d.knives, d.muted], [100, ['basic', 'cleaver'], true]);
+}
+// 저장 실패(용량 초과 등): 메모리 기록 유지 + 구매 안내에 실패 표시, 다음 동작에서 되돌아가지 않음
+{
+  const data = { banddeng_v2: JSON.stringify({ v: 3, coins: 600 }) }; let fail = true;
+  const flaky = { getItem: k => (k in data ? data[k] : null), setItem: (k, v) => { if (fail) throw new Error('QuotaExceededError'); data[k] = v; } };
+  const F = load(null, { storeObj: flaky });
+  eq('저장 실패해도 구매는 이번 세션에 유지 + 실패 안내', F.run(`(() => { toTitle(); openShop(); shopAct(1); shopAct(1); const m = game.shop.msg; closeShop();
+    startGame('challenge'); return [game.stats.coins, game.stats.knives, m.bad, game.lives]; })()`), [100, ['basic', 'cleaver'], true, 3]);
+  fail = false;
+  eq('다음 저장이 성공하면 그때까지의 기록이 써짐', F.run('saveStats()') && JSON.parse(data.banddeng_v2).coins, 100);
+}
+// 게임 중 칼 고정: 진행 중에 장착이 바뀌어도(상점은 판 사이만이지만 방어) 이번 게임은 시작한 칼
 const lk = load(JSON.stringify({ v: 3, coins: 0, knives: ['gold'], knife: 'basic' }));
-eq('도전 중 다른 탭이 황금칼 장착 → 이번 게임은 기본 식칼 그대로, 다음 게임부터 황금칼', lk.run(`(() => {
-  startGame('challenge'); const l0 = game.lives;
-  localStorage.setItem('banddeng_v2', JSON.stringify(Object.assign({}, game.stats, { knife: 'gold' }))); __on.storage.forEach(f => f({ key: 'banddeng_v2' }));
+eq('게임 중 장착이 바뀌어도 이번 게임은 기본 식칼, 다음 게임부터 황금칼', lk.run(`(() => {
+  startGame('challenge'); const l0 = game.lives; game.stats.knife = 'gold';
   const during = [knifeDef().id, coinMul(), livesMax()];
   game.lives = 0; gameOver(); const over = knifeDef().id; toTitle(); const title = knifeDef().id; startGame('challenge');
   return [l0, during, over, title, game.lives, knifeDef().id]; })()`), [3, ['basic', 1, 3], 'basic', 'gold', 2, 'gold']);
